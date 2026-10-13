@@ -1,6 +1,6 @@
 {
 	"name": "@marianmeres/workflow",
-	"version": "2.1.0",
+	"version": "2.2.0",
 	"exports": "./src/mod.ts",
 	"publish": {
 		"exclude": [
@@ -45,7 +45,9 @@
 		"@types/pg": "npm:@types/pg@^8.23.1",
 		"pg": "npm:pg@^8.23.1"
 	},
-	"exclude": ["example/dist"],
+	"exclude": [
+		"example/dist"
+	],
 	"fmt": {
 		"useTabs": true,
 		"lineWidth": 90,
@@ -59,6 +61,8 @@
 		]
 	},
 	"minimumDependencyAge": {
-		"exclude": ["jsr:@marianmeres/*"]
+		"exclude": [
+			"jsr:@marianmeres/*"
+		]
 	}
 }
