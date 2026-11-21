@@ -43,10 +43,10 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import pg from "pg";
+import { Cron } from "@marianmeres/cron";
 import { serve } from "@marianmeres/demino/node";
 import { Jobs } from "@marianmeres/steve";
-import { Cron } from "@marianmeres/cron";
+import pg from "pg";
 import {
 	createMigrate,
 	EXECUTION_STATE,
@@ -299,7 +299,8 @@ async function snapshot(id: string): Promise<Record<string, unknown>> {
 		history,
 		inbox: inbox.map((row) => ({
 			...row,
-			mine: seen.has(row.id) ||
+			mine:
+				seen.has(row.id) ||
 				(!!instance.correlation_token &&
 					row.correlation_token === instance.correlation_token),
 		})),
@@ -412,7 +413,7 @@ interface CreateBody {
  * leaves the row alone for a later tick.
  */
 async function create(body: CreateBody): Promise<Record<string, unknown>> {
-	if (await countLive() >= CAPS.live) {
+	if ((await countLive()) >= CAPS.live) {
 		throw new HttpError(
 			429,
 			`${CAPS.live} instances are already live. Cancel a few first — ` +
@@ -420,10 +421,7 @@ async function create(body: CreateBody): Promise<Record<string, unknown>> {
 		);
 	}
 
-	const amount = Math.min(
-		CAPS.amount,
-		Math.max(0, Math.round(num(body.amount, 250))),
-	);
+	const amount = Math.min(CAPS.amount, Math.max(0, Math.round(num(body.amount, 250))));
 	const autoApproveBelow = Math.min(
 		CAPS.amount,
 		Math.max(0, Math.round(num(body.autoApproveBelow, 100))),
@@ -438,10 +436,15 @@ async function create(body: CreateBody): Promise<Record<string, unknown>> {
 		definitionVersion: DEFINITION_VERSION,
 		correlationToken: `expense-${crypto.randomUUID().slice(0, 8)}`,
 		context: {
-			title: String(body.title ?? "").trim().slice(0, 120) || "Team offsite",
+			title:
+				String(body.title ?? "")
+					.trim()
+					.slice(0, 120) || "Team offsite",
 			amount,
 			currency: "EUR",
-			approver: String(body.approver ?? "").trim().slice(0, 120),
+			approver: String(body.approver ?? "")
+				.trim()
+				.slice(0, 120),
 			autoApproveBelow,
 			maxNotify,
 		},
@@ -487,9 +490,10 @@ async function signal(
 
 	// `junk` passes the token (so it finds the instance) and fails the matcher (so
 	// the instance keeps waiting and the row is recorded as `signal_rejected`).
-	const payload = kind === "junk"
-		? { note: "not a decision at all" }
-		: { decision: kind === "reject" ? "reject" : "approve", by: "you" };
+	const payload =
+		kind === "junk"
+			? { note: "not a decision at all" }
+			: { decision: kind === "reject" ? "reject" : "approve", by: "you" };
 
 	const row = await wf.appendInbox({
 		source: "example-ui",

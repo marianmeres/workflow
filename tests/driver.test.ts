@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type pg from "pg";
+import { type JobEnqueuer, runAdvance } from "../src/driver.ts";
 import {
 	type AdvanceJobPayload,
 	createMigrate,
@@ -21,7 +22,6 @@ import {
 	type WorkflowInstanceRow,
 	WorkflowRegistry,
 } from "../src/mod.ts";
-import { type JobEnqueuer, runAdvance } from "../src/driver.ts";
 import { createPg, pgConfigured, resetSchema } from "./_pg.ts";
 import { makeRoutingHandlers, routingV1 } from "./fixtures/routing.ts";
 
@@ -94,175 +94,186 @@ async function freshPool(): Promise<pg.Pool> {
 	return pool;
 }
 
-test("pure: ENTER routes by guard, left and right, in one advance each", { skip: !PG }, async () => {
-		const pool = await freshPool();
-		try {
-			const reg = registry();
+test("pure: ENTER routes by guard, left and right, in one advance each", {
+	skip: !PG,
+}, async () => {
+	const pool = await freshPool();
+	try {
+		const reg = registry();
 
-			for (
-				const [route, gate, handler] of [
-					["left", "do_left", "leftEffect"],
-					["right", "do_right", "rightEffect"],
-				]
-			) {
-				const inst = await seedInstance(pool, "pure-routing", {
-					cursor: "classify",
-					context: { route },
-				});
-				const { effects, enqueuer } = recordingEnqueuer();
-
-				await runAdvance(pool, reg, enqueuer, {
-					tenant_id: "pure-routing",
-					instance_id: inst.id,
-					kind: "start",
-					expected_seq: inst.seq,
-				});
-
-				const row = await reread(pool, inst.id);
-				assert.deepStrictEqual(row.cursor, gate, `route "${route}" landed wrong`);
-				assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.RUNNING);
-				assert.deepStrictEqual(effects.map((e) => e.handler), [handler]);
-			}
-		} finally {
-			await pool.end();
-		}
-});
-
-test("pure: two hops then an effect dispatch, all within one advance", { skip: !PG }, async () => {
-		const pool = await freshPool();
-		try {
-			const inst = await seedInstance(pool, "pure-hops", {
+		for (const [route, gate, handler] of [
+			["left", "do_left", "leftEffect"],
+			["right", "do_right", "rightEffect"],
+		]) {
+			const inst = await seedInstance(pool, "pure-routing", {
 				cursor: "classify",
-				context: { route: "left" },
+				context: { route },
 			});
-			const { advances, effects, enqueuer } = recordingEnqueuer();
+			const { effects, enqueuer } = recordingEnqueuer();
 
-			await runAdvance(pool, registry(), enqueuer, {
-				tenant_id: "pure-hops",
+			await runAdvance(pool, reg, enqueuer, {
+				tenant_id: "pure-routing",
 				instance_id: inst.id,
 				kind: "start",
 				expected_seq: inst.seq,
 			});
 
-			// The whole pure chain is inlined: no advance job is queued to walk it.
-			assert.deepStrictEqual(advances.length, 0);
-			assert.deepStrictEqual(effects.length, 1);
-			assert.deepStrictEqual(effects[0].handler, "leftEffect");
-			assert.deepStrictEqual(effects[0].cursor, "do_left");
-
 			const row = await reread(pool, inst.id);
-			assert.deepStrictEqual(row.cursor, "do_left");
-			assert.deepStrictEqual(row.previous_cursor, "left_gate");
-
-			const history = await getHistory(pool, inst.id);
+			assert.deepStrictEqual(row.cursor, gate, `route "${route}" landed wrong`);
+			assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.RUNNING);
 			assert.deepStrictEqual(
-				history.map((h) => `${h.event_type}:${h.from_node}>${h.to_node ?? "_"}`),
-				[
-					"transition:classify>left_gate",
-					"transition:left_gate>do_left",
-					"effect_dispatched:do_left>_",
-				],
+				effects.map((e) => e.handler),
+				[handler],
 			);
-		} finally {
-			await pool.end();
 		}
+	} finally {
+		await pool.end();
+	}
 });
 
-test("pure: a self-cycling node is stopped by the hop guard, not looped forever", { skip: !PG }, async () => {
-		const pool = await freshPool();
-		try {
-			const inst = await seedInstance(pool, "pure-cycle", { cursor: "spin" });
-			const { effects, enqueuer } = recordingEnqueuer();
+test("pure: two hops then an effect dispatch, all within one advance", {
+	skip: !PG,
+}, async () => {
+	const pool = await freshPool();
+	try {
+		const inst = await seedInstance(pool, "pure-hops", {
+			cursor: "classify",
+			context: { route: "left" },
+		});
+		const { advances, effects, enqueuer } = recordingEnqueuer();
 
-			await runAdvance(pool, registry(), enqueuer, {
-				tenant_id: "pure-cycle",
-				instance_id: inst.id,
-				kind: "start",
-				expected_seq: inst.seq,
-			});
+		await runAdvance(pool, registry(), enqueuer, {
+			tenant_id: "pure-hops",
+			instance_id: inst.id,
+			kind: "start",
+			expected_seq: inst.seq,
+		});
 
-			assert.deepStrictEqual(effects.length, 0);
-			const row = await reread(pool, inst.id);
-			assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.FAILED);
+		// The whole pure chain is inlined: no advance job is queued to walk it.
+		assert.deepStrictEqual(advances.length, 0);
+		assert.deepStrictEqual(effects.length, 1);
+		assert.deepStrictEqual(effects[0].handler, "leftEffect");
+		assert.deepStrictEqual(effects[0].cursor, "do_left");
 
-			const history = await getHistory(pool, inst.id);
-			const failed = history.at(-1);
-			assert.deepStrictEqual(failed?.event_type, HISTORY_EVENT.FAILED);
-			const reason = String(failed?.data.reason);
-			assert.ok(
-				/exceeded \d+ pure-state hops/.test(reason),
-				`unexpected reason: ${reason}`,
-			);
-			// One `transition` per hop taken, and the guard bailed out.
-			const hops = history.filter((h) => h.event_type === HISTORY_EVENT.TRANSITION);
-			assert.ok(hops.length > 1, `expected several hops, got ${hops.length}`);
-		} finally {
-			await pool.end();
-		}
+		const row = await reread(pool, inst.id);
+		assert.deepStrictEqual(row.cursor, "do_left");
+		assert.deepStrictEqual(row.previous_cursor, "left_gate");
+
+		const history = await getHistory(pool, inst.id);
+		assert.deepStrictEqual(
+			history.map((h) => `${h.event_type}:${h.from_node}>${h.to_node ?? "_"}`),
+			[
+				"transition:classify>left_gate",
+				"transition:left_gate>do_left",
+				"effect_dispatched:do_left>_",
+			],
+		);
+	} finally {
+		await pool.end();
+	}
 });
 
-test("rejection: an outcome the node does not accept fails the instance", { skip: !PG }, async () => {
-		const pool = await freshPool();
-		try {
-			const inst = await seedInstance(pool, "reject", {
-				cursor: "do_left",
-				executionState: EXECUTION_STATE.RUNNING,
-			});
-			const { effects, enqueuer } = recordingEnqueuer();
+test("pure: a self-cycling node is stopped by the hop guard, not looped forever", {
+	skip: !PG,
+}, async () => {
+	const pool = await freshPool();
+	try {
+		const inst = await seedInstance(pool, "pure-cycle", { cursor: "spin" });
+		const { effects, enqueuer } = recordingEnqueuer();
 
-			// `do_left` accepts OK and nothing else.
-			await runAdvance(pool, registry(), enqueuer, {
-				tenant_id: "reject",
-				instance_id: inst.id,
-				kind: "effect",
-				expected_seq: inst.seq,
-				outcome: "NOPE",
-				handler: "leftEffect",
-			});
+		await runAdvance(pool, registry(), enqueuer, {
+			tenant_id: "pure-cycle",
+			instance_id: inst.id,
+			kind: "start",
+			expected_seq: inst.seq,
+		});
 
-			assert.deepStrictEqual(effects.length, 0);
-			const row = await reread(pool, inst.id);
-			assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.FAILED);
-			assert.deepStrictEqual(row.cursor, "do_left");
+		assert.deepStrictEqual(effects.length, 0);
+		const row = await reread(pool, inst.id);
+		assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.FAILED);
 
-			const events = (await getHistory(pool, inst.id)).map((h) => h.event_type);
-			assert.deepStrictEqual(events, [
-				HISTORY_EVENT.TRANSITION_REJECTED,
-				HISTORY_EVENT.FAILED,
-			]);
-		} finally {
-			await pool.end();
-		}
+		const history = await getHistory(pool, inst.id);
+		const failed = history.at(-1);
+		assert.deepStrictEqual(failed?.event_type, HISTORY_EVENT.FAILED);
+		const reason = String(failed?.data.reason);
+		assert.ok(
+			/exceeded \d+ pure-state hops/.test(reason),
+			`unexpected reason: ${reason}`,
+		);
+		// One `transition` per hop taken, and the guard bailed out.
+		const hops = history.filter((h) => h.event_type === HISTORY_EVENT.TRANSITION);
+		assert.ok(hops.length > 1, `expected several hops, got ${hops.length}`);
+	} finally {
+		await pool.end();
+	}
 });
 
-test("unknown definition: an unregistered version fails the instance", { skip: !PG }, async () => {
-		const pool = await freshPool();
-		try {
-			const inst = await seedInstance(pool, "unknown-def", {
-				cursor: "classify",
-				definitionVersion: "9.9.9",
-			});
-			const { effects, enqueuer } = recordingEnqueuer();
+test("rejection: an outcome the node does not accept fails the instance", {
+	skip: !PG,
+}, async () => {
+	const pool = await freshPool();
+	try {
+		const inst = await seedInstance(pool, "reject", {
+			cursor: "do_left",
+			executionState: EXECUTION_STATE.RUNNING,
+		});
+		const { effects, enqueuer } = recordingEnqueuer();
 
-			await runAdvance(pool, registry(), enqueuer, {
-				tenant_id: "unknown-def",
-				instance_id: inst.id,
-				kind: "start",
-				expected_seq: inst.seq,
-			});
+		// `do_left` accepts OK and nothing else.
+		await runAdvance(pool, registry(), enqueuer, {
+			tenant_id: "reject",
+			instance_id: inst.id,
+			kind: "effect",
+			expected_seq: inst.seq,
+			outcome: "NOPE",
+			handler: "leftEffect",
+		});
 
-			assert.deepStrictEqual(effects.length, 0);
-			const row = await reread(pool, inst.id);
-			assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.FAILED);
+		assert.deepStrictEqual(effects.length, 0);
+		const row = await reread(pool, inst.id);
+		assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.FAILED);
+		assert.deepStrictEqual(row.cursor, "do_left");
 
-			const history = await getHistory(pool, inst.id);
-			assert.deepStrictEqual(history.length, 1);
-			assert.deepStrictEqual(history[0].event_type, HISTORY_EVENT.FAILED);
-			assert.ok(
-				String(history[0].data.reason).includes("routing@9.9.9"),
-				`unexpected reason: ${history[0].data.reason}`,
-			);
-		} finally {
-			await pool.end();
-		}
+		const events = (await getHistory(pool, inst.id)).map((h) => h.event_type);
+		assert.deepStrictEqual(events, [
+			HISTORY_EVENT.TRANSITION_REJECTED,
+			HISTORY_EVENT.FAILED,
+		]);
+	} finally {
+		await pool.end();
+	}
+});
+
+test("unknown definition: an unregistered version fails the instance", {
+	skip: !PG,
+}, async () => {
+	const pool = await freshPool();
+	try {
+		const inst = await seedInstance(pool, "unknown-def", {
+			cursor: "classify",
+			definitionVersion: "9.9.9",
+		});
+		const { effects, enqueuer } = recordingEnqueuer();
+
+		await runAdvance(pool, registry(), enqueuer, {
+			tenant_id: "unknown-def",
+			instance_id: inst.id,
+			kind: "start",
+			expected_seq: inst.seq,
+		});
+
+		assert.deepStrictEqual(effects.length, 0);
+		const row = await reread(pool, inst.id);
+		assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.FAILED);
+
+		const history = await getHistory(pool, inst.id);
+		assert.deepStrictEqual(history.length, 1);
+		assert.deepStrictEqual(history[0].event_type, HISTORY_EVENT.FAILED);
+		assert.ok(
+			String(history[0].data.reason).includes("routing@9.9.9"),
+			`unexpected reason: ${history[0].data.reason}`,
+		);
+	} finally {
+		await pool.end();
+	}
 });

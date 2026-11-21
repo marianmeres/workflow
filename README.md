@@ -330,21 +330,21 @@ served the `.ts` source (`jsr.json`). The tests need a PostgreSQL database: copy
 `.env.example` to `.env` and set the `TEST_PG_*` credentials (without them every
 database test is skipped).
 
-| Command                             | Does                                                                   |
-| ----------------------------------- | ---------------------------------------------------------------------- |
-| `pnpm install`                      | installs the deps and the dev tooling                                  |
-| `pnpm test` / `pnpm run test:watch` | `node --test` over `tests/**/*.test.ts`, one file at a time            |
-| `pnpm run test:deno`                | the same suite on Deno, resolved as JSR consumers see it               |
+| Command                             | Does                                                                 |
+| ----------------------------------- | -------------------------------------------------------------------- |
+| `pnpm install`                      | installs the deps and the dev tooling                                |
+| `pnpm test` / `pnpm run test:watch` | `node --test` over `tests/**/*.test.ts`, one file at a time          |
+| `pnpm run test:deno`                | the same suite on Deno, resolved as JSR consumers see it             |
 | `pnpm run typecheck`                | `tsc --noEmit` over `src`, `tests`, `scripts` and the example server |
-| `pnpm run lint` / `pnpm run format` | `biome check .` read-only / with `--write`                             |
-| `pnpm run ci`                       | typecheck + lint + test, what CI runs                                  |
-| `pnpm run build`                    | `tsc -p tsconfig.build.json` → `dist/`                                 |
-| `pnpm run example`                  | the interactive example (see above)                                    |
-| `pnpm run example:build`            | type-checks and bundles `example/src` → `example/dist/bundle.js`       |
-| `pnpm run example:dev`              | the same, rebuilding on change                                         |
-| `pnpm run example:theme [name]`     | regenerates `example/theme.css` from a design-tokens theme             |
-| `pnpm run jsr:check`                | `deno publish --dry-run` with the `package.json` version               |
-| `pnpm run rp` / `pnpm run rpm`      | patch / minor release, then publish to npm and JSR                     |
+| `pnpm run lint` / `pnpm run format` | `biome check .` read-only / with `--write`                           |
+| `pnpm run ci`                       | typecheck + lint + test, what CI runs                                |
+| `pnpm run build`                    | `tsc -p tsconfig.build.json` → `dist/`                               |
+| `pnpm run example`                  | the interactive example (see above)                                  |
+| `pnpm run example:build`            | type-checks and bundles `example/src` → `example/dist/bundle.js`     |
+| `pnpm run example:dev`              | the same, rebuilding on change                                       |
+| `pnpm run example:theme [name]`     | regenerates `example/theme.css` from a design-tokens theme           |
+| `pnpm run jsr:check`                | `deno publish --dry-run` with the `package.json` version             |
+| `pnpm run rp` / `pnpm run rpm`      | patch / minor release, then publish to npm and JSR                   |
 
 ## License
 

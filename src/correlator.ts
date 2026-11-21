@@ -214,8 +214,8 @@ export class WorkflowInboxCorrelator {
 			instance.definition_id,
 			instance.definition_version,
 		);
-		const stateCfg: WorkflowStateConfig | undefined = def?.fsm
-			.states[instance.cursor];
+		const stateCfg: WorkflowStateConfig | undefined =
+			def?.fsm.states[instance.cursor];
 
 		// A node with no MATCHED (or wildcard) edge is not a delivery target:
 		// poking it would make the fsm reject the transition and fail the

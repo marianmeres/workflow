@@ -38,21 +38,21 @@
  * await wf.create({ definitionId: "...", definitionVersion: "1.0.0" });
  * ```
  */
-export { Workflow, type WorkflowOptions } from "./workflow.ts";
+
+export {
+	WorkflowInboxCorrelator,
+	type WorkflowInboxCorrelatorOptions,
+} from "./correlator.ts";
+export { defKey, validateDefinition } from "./definition.ts";
+export { effectJobType, JOB_TYPE_ADVANCE, PURE_ENTER_EVENT } from "./driver.ts";
+export { createMigrate } from "./migrations/index.ts";
+export { getHistory } from "./persistence/history.ts";
+export { WorkflowRegistry } from "./registry.ts";
 export {
 	type SchedulerTickResult,
 	WorkflowScheduler,
 	type WorkflowSchedulerOptions,
 } from "./scheduler.ts";
-export {
-	WorkflowInboxCorrelator,
-	type WorkflowInboxCorrelatorOptions,
-} from "./correlator.ts";
-export { WorkflowRegistry } from "./registry.ts";
-export { defKey, validateDefinition } from "./definition.ts";
-export { createMigrate } from "./migrations/index.ts";
-export { getHistory } from "./persistence/history.ts";
-export { effectJobType, JOB_TYPE_ADVANCE, PURE_ENTER_EVENT } from "./driver.ts";
 export {
 	type AdvanceJobPayload,
 	type AdvanceKind,
@@ -78,3 +78,4 @@ export {
 	type WorkflowSnapshot,
 	type WorkflowStateConfig,
 } from "./types.ts";
+export { Workflow, type WorkflowOptions } from "./workflow.ts";

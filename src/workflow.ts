@@ -1,4 +1,4 @@
-import { type Job, JOB_STATUS, type Jobs } from "@marianmeres/steve";
+import { JOB_STATUS, type Job, type Jobs } from "@marianmeres/steve";
 import type pg from "pg";
 import {
 	effectJobType,
@@ -180,12 +180,12 @@ export class Workflow implements JobEnqueuer {
 			const unsub = this.jobs.onDone(effectJobType(name), (job: Job) => {
 				const payload = job.payload as EffectJobPayload;
 				if (job.status === JOB_STATUS.EXPIRED) {
-					this.#redispatchEffect(job, payload).catch(
-						(e) => clog.error?.(`redispatchEffect: ${e}`),
+					this.#redispatchEffect(job, payload).catch((e) =>
+						clog.error?.(`redispatchEffect: ${e}`),
 					);
 				} else if (job.status === JOB_STATUS.FAILED) {
-					failEffectJob(this.db, payload, `steve: ${job.status}`).catch(
-						(e) => clog.error?.(`failEffectJob: ${e}`),
+					failEffectJob(this.db, payload, `steve: ${job.status}`).catch((e) =>
+						clog.error?.(`failEffectJob: ${e}`),
 					);
 				}
 			});
@@ -195,12 +195,12 @@ export class Workflow implements JobEnqueuer {
 		const unsubAdvance = this.jobs.onDone(JOB_TYPE_ADVANCE, (job: Job) => {
 			const payload = job.payload as AdvanceJobPayload;
 			if (job.status === JOB_STATUS.EXPIRED) {
-				this.#redispatchAdvance(job, payload).catch(
-					(e) => clog.error?.(`redispatchAdvance: ${e}`),
+				this.#redispatchAdvance(job, payload).catch((e) =>
+					clog.error?.(`redispatchAdvance: ${e}`),
 				);
 			} else if (job.status === JOB_STATUS.FAILED) {
-				this.#failAdvance(job, payload).catch(
-					(e) => clog.error?.(`failAdvanceJob: ${e}`),
+				this.#failAdvance(job, payload).catch((e) =>
+					clog.error?.(`failAdvanceJob: ${e}`),
 				);
 			}
 		});
@@ -328,9 +328,10 @@ export class Workflow implements JobEnqueuer {
 		// The driver always resumes via `FSM.fromSnapshot`, which takes the
 		// persisted context verbatim — so the definition's `context` defaults are
 		// only ever applied here. Same value/factory handling as fsm's own init.
-		const defaults = typeof def.fsm.context === "function"
-			? def.fsm.context()
-			: structuredClone(def.fsm.context ?? {});
+		const defaults =
+			typeof def.fsm.context === "function"
+				? def.fsm.context()
+				: structuredClone(def.fsm.context ?? {});
 		// One transaction: a throwing enqueue rolls the instance back rather than
 		// leaving a row nothing will ever advance. Steve inserts on its own
 		// connection, so the job can be claimed before this commits — the advance
@@ -354,12 +355,16 @@ export class Workflow implements JobEnqueuer {
 					definitionVersion: input.definitionVersion,
 				},
 			});
-			await this.jobs.create(JOB_TYPE_ADVANCE, {
-				tenant_id: this.tenantId,
-				instance_id: row.id,
-				kind: "start",
-				expected_seq: row.seq,
-			} as AdvanceJobPayload, { max_attempts: this.#advanceMaxAttempts });
+			await this.jobs.create(
+				JOB_TYPE_ADVANCE,
+				{
+					tenant_id: this.tenantId,
+					instance_id: row.id,
+					kind: "start",
+					expected_seq: row.seq,
+				} as AdvanceJobPayload,
+				{ max_attempts: this.#advanceMaxAttempts },
+			);
 			return row;
 		});
 	}
@@ -387,11 +392,16 @@ export class Workflow implements JobEnqueuer {
 			) {
 				return false;
 			}
-			await updateInstance(client, row.id, {
-				execution_state: EXECUTION_STATE.CANCELLED,
-				wake_at: null,
-				correlation_token: null,
-			}, { bumpSeq: true });
+			await updateInstance(
+				client,
+				row.id,
+				{
+					execution_state: EXECUTION_STATE.CANCELLED,
+					wake_at: null,
+					correlation_token: null,
+				},
+				{ bumpSeq: true },
+			);
 			await appendHistory(client, {
 				tenant_id: this.tenantId,
 				instance_id: row.id,
@@ -425,14 +435,19 @@ export class Workflow implements JobEnqueuer {
 		const settled = await withTransaction(this.db, async (client) => {
 			const row = await lockInstance(client, id);
 			if (!row || row.tenant_id !== this.tenantId) return null;
-			const allowed = row.execution_state === EXECUTION_STATE.FAILED ||
-				(opts.force === true &&
-					row.execution_state === EXECUTION_STATE.RUNNING);
+			const allowed =
+				row.execution_state === EXECUTION_STATE.FAILED ||
+				(opts.force === true && row.execution_state === EXECUTION_STATE.RUNNING);
 			if (!allowed) return null;
-			const updated = await updateInstance(client, row.id, {
-				execution_state: EXECUTION_STATE.PENDING,
-				wake_at: null,
-			}, { bumpSeq: true });
+			const updated = await updateInstance(
+				client,
+				row.id,
+				{
+					execution_state: EXECUTION_STATE.PENDING,
+					wake_at: null,
+				},
+				{ bumpSeq: true },
+			);
 			await appendHistory(client, {
 				tenant_id: this.tenantId,
 				instance_id: row.id,

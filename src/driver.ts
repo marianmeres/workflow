@@ -33,9 +33,7 @@ import {
  *
  * Safe to delete once no pre-1.1.0 jobs can remain in any deployed queue.
  */
-function payloadTenantId(
-	payload: AdvanceJobPayload | EffectJobPayload,
-): string {
+function payloadTenantId(payload: AdvanceJobPayload | EffectJobPayload): string {
 	return (payload.tenant_id ?? payload.project_id) as string;
 }
 
@@ -151,7 +149,8 @@ export async function runAdvance(
 			(payload.kind === "signal" &&
 				row.execution_state !== EXECUTION_STATE.WAITING) ||
 			(payload.kind === "timeout" &&
-				(row.execution_state !== EXECUTION_STATE.WAITING || !row.wake_at ||
+				(row.execution_state !== EXECUTION_STATE.WAITING ||
+					!row.wake_at ||
 					row.wake_at > new Date()))
 		) {
 			clog.debug?.(
@@ -181,9 +180,10 @@ export async function runAdvance(
 		// A handler may hand back the token its side effect produced (an SMTP
 		// Message-ID, a provider session id). Written at the settle point below,
 		// so it is on the row the moment the instance becomes signallable.
-		const tokenPatch = payload.correlation_token !== undefined
-			? { correlation_token: payload.correlation_token }
-			: {};
+		const tokenPatch =
+			payload.correlation_token !== undefined
+				? { correlation_token: payload.correlation_token }
+				: {};
 
 		let def;
 		try {
@@ -192,9 +192,9 @@ export async function runAdvance(
 			await failInstance(
 				client,
 				row,
-				`Unknown definition ${row.definition_id}@${row.definition_version}: ${
-					String(e)
-				}`,
+				`Unknown definition ${row.definition_id}@${row.definition_version}: ${String(
+					e,
+				)}`,
 			);
 			return;
 		}
@@ -261,9 +261,8 @@ export async function runAdvance(
 			await appendHistory(client, {
 				tenant_id,
 				instance_id,
-				event_type: kind === "timeout"
-					? HISTORY_EVENT.TIMEOUT
-					: HISTORY_EVENT.TRANSITION,
+				event_type:
+					kind === "timeout" ? HISTORY_EVENT.TIMEOUT : HISTORY_EVENT.TRANSITION,
 				from_node: before,
 				to_node: positioned.state,
 				data: { outcome, outcome_data, ...tokenPatch },
@@ -284,14 +283,19 @@ export async function runAdvance(
 
 			switch (meta.kind) {
 				case "terminal": {
-					await updateInstance(client, instance_id, {
-						cursor: positioned.state,
-						previous_cursor: positioned.previous,
-						context: positioned.context as WorkflowContext,
-						execution_state: EXECUTION_STATE.COMPLETED,
-						wake_at: null,
-						correlation_token: null,
-					}, { bumpSeq: true });
+					await updateInstance(
+						client,
+						instance_id,
+						{
+							cursor: positioned.state,
+							previous_cursor: positioned.previous,
+							context: positioned.context as WorkflowContext,
+							execution_state: EXECUTION_STATE.COMPLETED,
+							wake_at: null,
+							correlation_token: null,
+						},
+						{ bumpSeq: true },
+					);
 					await appendHistory(client, {
 						tenant_id,
 						instance_id,
@@ -302,14 +306,19 @@ export async function runAdvance(
 				}
 				case "effectful": {
 					// Persist context (any guards/actions may have updated it) + flip to running.
-					const settled = await updateInstance(client, instance_id, {
-						cursor: positioned.state,
-						previous_cursor: positioned.previous,
-						context: positioned.context as WorkflowContext,
-						execution_state: EXECUTION_STATE.RUNNING,
-						wake_at: null,
-						...tokenPatch,
-					}, { bumpSeq: true });
+					const settled = await updateInstance(
+						client,
+						instance_id,
+						{
+							cursor: positioned.state,
+							previous_cursor: positioned.previous,
+							context: positioned.context as WorkflowContext,
+							execution_state: EXECUTION_STATE.RUNNING,
+							wake_at: null,
+							...tokenPatch,
+						},
+						{ bumpSeq: true },
+					);
 					await enqueuer.enqueueEffect(client, meta.handler, {
 						tenant_id,
 						instance_id,
@@ -332,14 +341,19 @@ export async function runAdvance(
 						: null;
 					// The token is whatever create() set or the handler returned — the
 					// driver never generates one.
-					const settled = await updateInstance(client, instance_id, {
-						cursor: positioned.state,
-						previous_cursor: positioned.previous,
-						context: positioned.context as WorkflowContext,
-						execution_state: EXECUTION_STATE.WAITING,
-						wake_at,
-						...tokenPatch,
-					}, { bumpSeq: true });
+					const settled = await updateInstance(
+						client,
+						instance_id,
+						{
+							cursor: positioned.state,
+							previous_cursor: positioned.previous,
+							context: positioned.context as WorkflowContext,
+							execution_state: EXECUTION_STATE.WAITING,
+							wake_at,
+							...tokenPatch,
+						},
+						{ bumpSeq: true },
+					);
 					// Nothing can deliver a signal to a tokenless wait, and the
 					// validator cannot catch it — tokens exist only at runtime.
 					const on = def.fsm.states[positioned.state].on;
@@ -401,9 +415,9 @@ export async function runAdvance(
 					await failInstance(
 						client,
 						row,
-						`unknown meta.kind "${
-							String((meta as { kind?: string }).kind)
-						}" at state "${positioned.state}"`,
+						`unknown meta.kind "${String(
+							(meta as { kind?: string }).kind,
+						)}" at state "${positioned.state}"`,
 					);
 					return;
 				}
@@ -425,9 +439,14 @@ async function failInstance(
 	extra: Record<string, unknown> = {},
 ): Promise<void> {
 	clog.error?.(`workflow instance ${row.id} failed: ${reason}`);
-	await updateInstance(client, row.id, {
-		execution_state: EXECUTION_STATE.FAILED,
-	}, { bumpSeq: true });
+	await updateInstance(
+		client,
+		row.id,
+		{
+			execution_state: EXECUTION_STATE.FAILED,
+		},
+		{ bumpSeq: true },
+	);
 	await appendHistory(client, {
 		tenant_id: row.tenant_id,
 		instance_id: row.id,
@@ -497,9 +516,7 @@ export async function runEffect(
 	enqueuer: JobEnqueuer,
 	payload: EffectJobPayload,
 	signal?: AbortSignal,
-): Promise<
-	{ outcome: string; data?: Record<string, unknown> } | { skipped: "stale" }
-> {
+): Promise<{ outcome: string; data?: Record<string, unknown> } | { skipped: "stale" }> {
 	const { instance_id, handler: handlerName } = payload;
 	const tenant_id = payloadTenantId(payload);
 	const handler = registry.requireHandler(handlerName);
@@ -593,9 +610,14 @@ export async function failEffectJob(
 		) {
 			return;
 		}
-		await updateInstance(client, row.id, {
-			execution_state: EXECUTION_STATE.FAILED,
-		}, { bumpSeq: true });
+		await updateInstance(
+			client,
+			row.id,
+			{
+				execution_state: EXECUTION_STATE.FAILED,
+			},
+			{ bumpSeq: true },
+		);
 		await appendHistory(client, {
 			tenant_id: row.tenant_id,
 			instance_id: row.id,

@@ -5,8 +5,8 @@ import {
 	selectDueWakeUps,
 	selectStalePending,
 } from "./persistence/instances.ts";
-import type { Workflow } from "./workflow.ts";
 import { type AdvanceJobPayload, TIMEOUT_EVENT } from "./types.ts";
+import type { Workflow } from "./workflow.ts";
 
 /** Options accepted by {@link WorkflowScheduler}. */
 export interface WorkflowSchedulerOptions {

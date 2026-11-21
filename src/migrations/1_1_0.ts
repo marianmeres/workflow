@@ -31,11 +31,7 @@ function renameColumn(table: string, from: string, to: string): string {
 	`;
 }
 
-const TABLES = [
-	"__workflow_instances",
-	"__workflow_inbox",
-	"__workflow_history",
-];
+const TABLES = ["__workflow_instances", "__workflow_inbox", "__workflow_history"];
 
 const SQL_UP = TABLES.map((t) => renameColumn(t, "project_id", "tenant_id")).join("\n");
 

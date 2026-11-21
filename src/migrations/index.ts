@@ -77,10 +77,9 @@ async function setActiveVersion(
 	const client = await pool.connect();
 	try {
 		await ensureVersionTable(client);
-		await client.query(
-			`INSERT INTO ${VERSION_TABLE} (version) VALUES ($1)`,
-			[version ?? null],
-		);
+		await client.query(`INSERT INTO ${VERSION_TABLE} (version) VALUES ($1)`, [
+			version ?? null,
+		]);
 		return version;
 	} finally {
 		client.release();

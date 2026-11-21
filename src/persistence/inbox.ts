@@ -74,12 +74,8 @@ export async function lockInboxRow(
 }
 
 /** Marks an inbox row as processed (sets `processed_at = now()`). */
-export async function markProcessed(
-	exec: Executor,
-	id: string,
-): Promise<void> {
-	await exec.query(
-		`UPDATE __workflow_inbox SET processed_at = now() WHERE id = $1`,
-		[id],
-	);
+export async function markProcessed(exec: Executor, id: string): Promise<void> {
+	await exec.query(`UPDATE __workflow_inbox SET processed_at = now() WHERE id = $1`, [
+		id,
+	]);
 }

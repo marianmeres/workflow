@@ -85,12 +85,14 @@ export const stockReplenishmentCooldownV1: WorkflowDefinition = {
  * Builds a set of handlers/matchers parameterised by the desired outcomes,
  * so a single test can drive the workflow through different paths.
  */
-export function makeHandlers(scenarios: {
-	inventory?: "LOW" | "OK";
-	send?: "SENT" | "FAILED";
-	classify?: "CONFIRMED" | "DENIED" | "UNKNOWN";
-	throwOn?: string;
-} = {}): { handlers: Record<string, Handler>; matchers: Record<string, Matcher> } {
+export function makeHandlers(
+	scenarios: {
+		inventory?: "LOW" | "OK";
+		send?: "SENT" | "FAILED";
+		classify?: "CONFIRMED" | "DENIED" | "UNKNOWN";
+		throwOn?: string;
+	} = {},
+): { handlers: Record<string, Handler>; matchers: Record<string, Matcher> } {
 	const handlers: Record<string, Handler> = {
 		checkInventory: () => {
 			if (scenarios.throwOn === "checkInventory") {

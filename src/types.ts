@@ -39,9 +39,7 @@ export type WorkflowContext = Record<string, unknown>;
 export type WorkflowStateConfig<
 	TState extends string = string,
 	TEvent extends string = string,
-> =
-	& FSMStatesConfigValue<TState, TEvent, WorkflowContext>
-	& { meta: NodeMeta };
+> = FSMStatesConfigValue<TState, TEvent, WorkflowContext> & { meta: NodeMeta };
 
 /**
  * An fsm config whose states are {@link WorkflowStateConfig}s. Narrowing only —
@@ -50,9 +48,9 @@ export type WorkflowStateConfig<
 export type WorkflowFSMConfig<
 	TState extends string = string,
 	TEvent extends string = string,
-> =
-	& Omit<FSMConfig<TState, TEvent, WorkflowContext>, "states">
-	& { states: Record<TState, WorkflowStateConfig<TState, TEvent>> };
+> = Omit<FSMConfig<TState, TEvent, WorkflowContext>, "states"> & {
+	states: Record<TState, WorkflowStateConfig<TState, TEvent>>;
+};
 
 /**
  * A workflow definition: pure, JSON-serializable data. The fsm config carries

@@ -140,12 +140,12 @@ const stateKind = (state: string): string =>
 	state === "completed"
 		? "ok"
 		: state === "failed"
-		? "bad"
-		: state === "running"
-		? "run"
-		: state === "waiting"
-		? "wait"
-		: "";
+			? "bad"
+			: state === "running"
+				? "run"
+				: state === "waiting"
+					? "wait"
+					: "";
 
 const EVENT_KIND: Record<string, string> = {
 	completed: "ok",
@@ -269,15 +269,16 @@ const app = createView((track) => {
 			q.kind.textContent = node.kind;
 
 			// What each kind actually costs at runtime, in one line.
-			q.detail.textContent = node.kind === "effectful"
-				? `handler: ${node.handler} — one steve job, instance goes running`
-				: node.kind === "suspending"
-				? `${node.matcher ? `matcher: ${node.matcher} · ` : ""}${
-					node.timeoutSec ? `timeout: ${node.timeoutSec}s · ` : ""
-				}instance goes waiting`
-				: node.kind === "pure"
-				? "routed inline on ENTER — no job, no pause"
-				: "instance goes completed";
+			q.detail.textContent =
+				node.kind === "effectful"
+					? `handler: ${node.handler} — one steve job, instance goes running`
+					: node.kind === "suspending"
+						? `${node.matcher ? `matcher: ${node.matcher} · ` : ""}${
+								node.timeoutSec ? `timeout: ${node.timeoutSec}s · ` : ""
+							}instance goes waiting`
+						: node.kind === "pure"
+							? "routed inline on ENTER — no job, no pause"
+							: "instance goes completed";
 
 			if (node.name === cursor && current) {
 				const state = current.instance.execution_state;
@@ -324,11 +325,13 @@ const app = createView((track) => {
 		(r.cancelBtn as HTMLButtonElement).disabled = !inst || terminal;
 		// `retry()` covers a failed instance, and a running one only under
 		// `{ force: true }` — the operator asserting its worker is dead.
-		(r.retryBtn as HTMLButtonElement).disabled = !inst ||
+		(r.retryBtn as HTMLButtonElement).disabled =
+			!inst ||
 			(inst.execution_state !== "failed" && inst.execution_state !== "running");
-		(r.retryBtn as HTMLButtonElement).title = inst?.execution_state === "running"
-			? "retry(id, { force: true }) — for an instance whose worker died"
-			: "retry(id) — resume a failed instance from its current cursor";
+		(r.retryBtn as HTMLButtonElement).title =
+			inst?.execution_state === "running"
+				? "retry(id, { force: true }) — for an instance whose worker died"
+				: "retry(id) — resume a failed instance from its current cursor";
 
 		r.kv.replaceChildren();
 		r.instanceEmpty.hidden = !!inst;
@@ -371,9 +374,10 @@ const app = createView((track) => {
 			return;
 		}
 		const left = (Date.parse(inst.wake_at) - (Date.now() - skew)) / 1000;
-		r.countdown.textContent = left > 0
-			? `wakes in ${left.toFixed(1)}s`
-			: `due ${Math.abs(left).toFixed(1)}s ago — waiting for a scheduler tick`;
+		r.countdown.textContent =
+			left > 0
+				? `wakes in ${left.toFixed(1)}s`
+				: `due ${Math.abs(left).toFixed(1)}s ago — waiting for a scheduler tick`;
 	};
 
 	/* -- history + inbox -- */
@@ -554,37 +558,41 @@ const app = createView((track) => {
 	/* -- wiring -- */
 
 	// One delegated listener tree for the whole view (events bubble to `el`).
-	track(delegate(el, {
-		submit: (e) => {
-			e.preventDefault();
-			void create();
-		},
-		toggleTheme: () => {
-			isDark = !isDark;
-			applyTheme(isDark);
-			localStorage.setItem(THEME_KEY, isDark ? "dark" : "light");
-		},
-		tab: (_e, target) => selectTab(target.dataset.tab!),
-		selectInstance: (_e, target) => select(target.dataset.id!),
-		signal: (_e, target) => {
-			if (!selectedId) return;
-			void act(() =>
-				post(`/api/instance/${selectedId}/signal`, {
-					kind: target.dataset.kind,
-				})
-			);
-		},
-		cancel: () => {
-			if (selectedId) void act(() => post(`/api/instance/${selectedId}/cancel`));
-		},
-		retry: () => {
-			if (!selectedId) return;
-			const force = current?.instance.execution_state === "running";
-			void act(() => post(`/api/instance/${selectedId}/retry`, { force }));
-		},
-		tickScheduler: () => void act(() => post("/api/tick", { what: "scheduler" })),
-		tickCorrelator: () => void act(() => post("/api/tick", { what: "correlator" })),
-	}));
+	track(
+		delegate(el, {
+			submit: (e) => {
+				e.preventDefault();
+				void create();
+			},
+			toggleTheme: () => {
+				isDark = !isDark;
+				applyTheme(isDark);
+				localStorage.setItem(THEME_KEY, isDark ? "dark" : "light");
+			},
+			tab: (_e, target) => selectTab(target.dataset.tab!),
+			selectInstance: (_e, target) => select(target.dataset.id!),
+			signal: (_e, target) => {
+				if (!selectedId) return;
+				void act(() =>
+					post(`/api/instance/${selectedId}/signal`, {
+						kind: target.dataset.kind,
+					}),
+				);
+			},
+			cancel: () => {
+				if (selectedId)
+					void act(() => post(`/api/instance/${selectedId}/cancel`));
+			},
+			retry: () => {
+				if (!selectedId) return;
+				const force = current?.instance.execution_state === "running";
+				void act(() => post(`/api/instance/${selectedId}/retry`, { force }));
+			},
+			tickScheduler: () => void act(() => post("/api/tick", { what: "scheduler" })),
+			tickCorrelator: () =>
+				void act(() => post("/api/tick", { what: "correlator" })),
+		}),
+	);
 
 	// the radios have nothing to delegate to, so they get plain listeners
 	const autoChanged = () => setTickMode((r.tickAuto as HTMLInputElement).checked);
@@ -616,7 +624,7 @@ const app = createView((track) => {
 		} catch (e) {
 			showError(`Could not load the definition: ${e}`);
 		}
-		const rt = runtime ?? await api<Runtime>("/api/runtime").catch(() => null);
+		const rt = runtime ?? (await api<Runtime>("/api/runtime").catch(() => null));
 		if (rt) {
 			r.tickHint.textContent =
 				`A cron expression cannot go below a minute, so the ticks here are also driven ` +
