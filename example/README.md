@@ -21,7 +21,7 @@ pnpm run example:theme mauveTeal  # regenerate theme.css from another bundled pa
 ```
 
 `EXAMPLE_PG_*` in `.env` points at the database (see [`.env.example`](../.env.example)).
-Give it one of its own: the server runs `createMigrate(pool).up("latest")` on boot and
+Give it one of its own: the server runs `createMigrate(db).up("latest")` on boot and
 creates the three `__workflow_*` tables, plus steve's `__job*` and cron's `__cron*` — the
 workflow tables have fixed names, so there is no prefix to keep them out of the way.
 
@@ -113,7 +113,8 @@ Worth knowing, because it is the seam between "framework" and "admin surface":
 
 - **Listing instances is raw SQL.** The package exposes `find(id)` and `getHistory(id)` —
   what a runtime needs. Anything that lists, filters or counts is a query you write, and
-  [`server.ts`](./server.ts) has the smallest version of one.
+  [`server.ts`](./server.ts) has the smallest version of one, written as sqlkit `sql`
+  fragments on the driver the workflow runs on.
 - **The inbox is read with raw SQL too**, for the same reason.
 - **The 20-second deadline is in the definition, not the instance.** `wake_at` is computed
   from `meta.timeoutSec`, and there is no per-instance override — a deadline that varies
@@ -160,9 +161,9 @@ writes it before bundling.
 
 ## The files
 
-| File                           | What is in it                                                                                     |
-| ------------------------------ | ------------------------------------------------------------------------------------------------- |
-| [`workflow.ts`](./workflow.ts) | the userland half: one definition, two handlers, one matcher. Read this one first.                |
-| [`server.ts`](./server.ts)     | the runtime wiring (pool → migrate → Jobs + Cron → Workflow → scheduler + correlator) and the API |
-| [`src/main.ts`](./src/main.ts) | the page: polls, draws, and holds no state the database does not                                  |
-| [`index.html`](./index.html)   | the shell, the styles, and the `<template>`s                                                      |
+| File                           | What is in it                                                                                                  |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| [`workflow.ts`](./workflow.ts) | the userland half: one definition, two handlers, one matcher. Read this one first.                             |
+| [`server.ts`](./server.ts)     | the runtime wiring (pool → one driver → migrate → Jobs + Cron → Workflow → scheduler + correlator) and the API |
+| [`src/main.ts`](./src/main.ts) | the page: polls, draws, and holds no state the database does not                                               |
+| [`index.html`](./index.html)   | the shell, the styles, and the `<template>`s                                                                   |

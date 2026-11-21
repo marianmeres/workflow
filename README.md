@@ -1,26 +1,23 @@
 # @marianmeres/workflow
 
 [![NPM version](https://img.shields.io/npm/v/@marianmeres/workflow.svg)](https://www.npmjs.com/package/@marianmeres/workflow)
-[![JSR version](https://jsr.io/badges/@marianmeres/workflow)](https://jsr.io/@marianmeres/workflow)
 [![License](https://img.shields.io/npm/l/@marianmeres/workflow)](LICENSE)
 
 A durable workflow / orchestration framework for long-lived state machines. Built on PostgreSQL.
 
-Instances persist across process restarts, sleep for days waiting for a signal or a timer, and resume from disk via [`@marianmeres/fsm`](https://jsr.io/@marianmeres/fsm)'s `fromSnapshot`. Effects run as [`@marianmeres/steve`](https://jsr.io/@marianmeres/steve) jobs (transactional outbox). The scheduler and inbox correlator are driven by [`@marianmeres/cron`](https://jsr.io/@marianmeres/cron). Schema is managed by [`@marianmeres/migrate`](https://jsr.io/@marianmeres/migrate).
+Instances persist across process restarts, sleep for days waiting for a signal or a timer, and resume from disk via [`@marianmeres/fsm`](https://www.npmjs.com/package/@marianmeres/fsm)'s `fromSnapshot`. Effects run as [`@marianmeres/steve`](https://www.npmjs.com/package/@marianmeres/steve) jobs (transactional outbox). The scheduler and inbox correlator are driven by [`@marianmeres/cron`](https://www.npmjs.com/package/@marianmeres/cron). Every statement runs through [`@marianmeres/sqlkit`](https://www.npmjs.com/package/@marianmeres/sqlkit), which also runs the schema migrations ([`@marianmeres/migrate`](https://www.npmjs.com/package/@marianmeres/migrate)).
 
 **Ships no domain code.** Userland brings the definitions, handlers, and matchers. The framework provides the dispatch core and the durability story.
 
 ## Install
 
 ```sh
-npm install @marianmeres/workflow
+npm install @marianmeres/workflow pg
 ```
 
-```sh
-deno add jsr:@marianmeres/workflow
-```
+Node 24.20+ or 26.6+. The package does not depend on `pg`: install the one you build your pool with. `db` takes that `pg.Pool`, a connected `pg.Client`, or a sqlkit `Driver` — see [The database](#the-database-a-pool-a-client-or-a-driver).
 
-Required peer: a PostgreSQL connection (`pg.Pool`).
+Upgrading from 2.x? See [Upgrading to 3.0](#upgrading-to-30).
 
 ## Mental Model
 
@@ -97,7 +94,8 @@ const stockReplenishment: WorkflowDefinition = {
 	},
 };
 
-// 2. Connect + migrate
+// 2. Connect + migrate. Everything below takes this one pool: sharing it is
+// what puts a job insert in the same transaction as the instance write.
 const pool = new pg.Pool({/* ... */});
 await createMigrate(pool).up("latest");
 
@@ -200,7 +198,7 @@ A single steve job type — **`workflow.advance`** — encapsulates one step of 
 
 The **fence** is the `seq` column. Every settle-point write bumps it, and every advance/effect job carries the value it was issued against. A job whose value no longer matches belongs to a step the instance has already left — a duplicate, or a zombie from a worker that hung — and is dropped with a debug log rather than applied to a row that moved on.
 
-The **scheduler** runs as a registered cron job (default `* * * * *`). Each tick is read-only: it selects `waiting` rows whose `wake_at` has passed and pokes one `TIMEOUT` advance per row (the advance re-checks due-ness under the lock and clears `wake_at`). A second scan pokes instances stuck in `pending` for longer than `stalePendingSec` — the residue of a crash between `create()`'s commit and steve's job insert, which happens on its own connection.
+The **scheduler** runs as a registered cron job (default `* * * * *`). Each tick is read-only: it selects `waiting` rows whose `wake_at` has passed and pokes one `TIMEOUT` advance per row (the advance re-checks due-ness under the lock and clears `wake_at`). A second scan pokes instances stuck in `pending` for longer than `stalePendingSec` — rows whose `start` advance was lost (see [Persistence Guarantees](#persistence-guarantees--idempotency)).
 
 The **correlator** runs as a registered cron job (default `* * * * *`). Each tick claims a batch of unprocessed `__workflow_inbox` rows, finds the live instance owning the `correlation_token`, runs the user's `matcher` for the current state, and pokes a `MATCHED` advance carrying the _inbox row id_. The advance re-reads that row under a lock and marks it processed in the same transaction as the transition, so a signal is never consumed without being delivered.
 
@@ -210,11 +208,12 @@ Each instance row stores `definition_version`. The framework looks up the defini
 
 ## Persistence Guarantees & Idempotency
 
-- **The instance write is one PG transaction.** Cursor, execution_state, wake_at, `seq` and history are written together, and a signal delivery marks its inbox row processed in that same transaction. The follow-up _job_ insert is not part of it: steve creates jobs on its own connection, so a job can exist for a transaction that ended up rolling back.
-- **Job delivery is therefore at-least-once, and fenced.** A duplicate advance or effect job is recognized by `seq` and dropped. The fence is what makes the extra deliveries harmless, not their absence. `seq` arrives with schema 1.2.0 — run `createMigrate(pool).up("latest")` when upgrading.
+- **The instance write is one PG transaction.** Cursor, execution_state, wake_at, `seq` and history are written together, and a signal delivery marks its inbox row processed in that same transaction.
+- **The follow-up job is in that transaction too, when the queue shares the database handle.** Give `Jobs` the same pool, client or driver as the `Workflow` and a job enqueued inside a transaction is part of it: `create()` writes the instance and its first advance together, and an advance writes the row and the effect job it dispatches together, or neither. That is the transactional outbox. A `Jobs` built on a connection of its own still works, as it did before 3.0: its inserts stand alone, so a job can be claimed before the transaction that enqueued it has committed, or exist for one that rolled back. The fence covers both.
+- **Job delivery is at-least-once either way, and fenced.** Steve retries a failed attempt, an expired job is re-queued, every tick re-pokes what still looks due. A duplicate advance or effect job is recognized by `seq` and dropped. The fence is what makes the extra deliveries harmless, not their absence. `seq` arrives with schema 1.2.0 — run `createMigrate(pool).up("latest")` when upgrading.
 - **Handlers must be idempotent.** The fence protects the _instance row_, not the outside world. A handler can still run twice — a worker that completed the side effect and then died before steve recorded the attempt gets retried. Use upserts, idempotency keys, or check the existing state.
 - **Run `Jobs` with `autoCleanup: true`** (or call `jobs.cleanup()` periodically). Steve's reaper is the only thing that marks a job whose worker died as `expired`; without it that job stays `running` forever and its instance never moves again. With it, the framework re-queues the identical payload up to `redispatchLimit` times before giving up and failing the instance — the fence makes the re-queue a no-op if the dead worker's transaction did commit.
-- **A `pending` instance is re-poked** after `stalePendingSec` (default 300s), which covers the crash window between `create()`'s commit and steve's job insert.
+- **A `pending` instance is re-poked** after `stalePendingSec` (default 300s). That covers a `start` advance that was lost: `retry()` enqueues after its commit, so a crash in between leaves the row with no job, and a job claimed by a `Jobs` that has no handler for it is consumed without effect.
 
 ## Signals: early, late, deferred
 
@@ -264,6 +263,62 @@ Pass `tenantId` to `Workflow`, `WorkflowScheduler`, and `WorkflowInboxCorrelator
 **The queues are not scoped, though.** Both steve and cron claim the next due row globally — no tenant filter, no type filter — and both fall back to a noop for work they have no handler for. So running one process per tenant against a shared database does _not_ isolate them: process A will claim process B's jobs and cron ticks, and silently noop the ones whose handler it does not have. That is safe only when every such process registers the _same_ definitions, handlers, and ticks (which makes the per-process scoping pointless anyway).
 
 The supported shape today is one runtime per database, serving whichever tenants it has definitions for. Tenant scoping is for keeping data apart, not for partitioning workers.
+
+## The database: a pool, a client or a driver
+
+`db` — on `Workflow`, `createMigrate()` and `getHistory()` — takes one of three things:
+
+- a node-postgres `pg.Pool`, the recommendation;
+- a connected `pg.Client`: one session, so every statement and every transaction takes its turn on it;
+- a [sqlkit](https://www.npmjs.com/package/@marianmeres/sqlkit) `Driver` of the `pg` dialect.
+
+Anything else is a `TypeError` at construction. The package never closes what it is given.
+
+```typescript
+import { createPgDriver } from "@marianmeres/sqlkit/pg";
+
+const db = createPgDriver(new pg.Pool({ connectionString: process.env.DATABASE_URL }));
+await createMigrate(db).up("latest");
+
+const jobs = new Jobs({ db, autoCleanup: true });
+const cron = new Cron({ db });
+const wf = new Workflow({ db, jobs, definitions, handlers });
+```
+
+A pool or a client is turned into sqlkit's driver for it (`toPgDriver`), and sqlkit keeps one driver per pool and per client. So handing the same pool to `Jobs`, `Cron` and `Workflow` gives all three the same driver, exactly as building it yourself does (which needs `@marianmeres/sqlkit` among your own dependencies). What that means:
+
+- **It carries transactions in the calling context.** A statement issued inside a `db.transaction()` callback is part of that transaction, whichever library issues it. That is how a steve job enqueued by an advance commits with the instance row.
+- **Your own transactions count too.** `wf.create()`, `wf.appendInbox()`, `wf.cancel()` and `wf.retry()` called inside your `db.transaction()` are part of it: the instance exists only if you commit. Create an order and the workflow that fulfils it in one transaction.
+- **A matcher runs inside the correlator tick's transaction.** What it reads through the shared driver, it reads there. Each matcher call is wrapped in a savepoint, so a statement of its own that fails defers that one signal and leaves the rest of the tick intact.
+- **Make steve's first call of a process outside any transaction.** Steve checks its schema once per `Jobs` instance, on first use; inside a transaction that then rolls back, on a database with no steve tables yet, the schema is rolled back with it and is not checked again. `jobs.start()` is such a call. A producer-only process never starts its queue, so its first steve call would be the one inside `wf.create()`'s transaction: give it one before that, such as `await jobs.healthPreview()` at boot.
+- **`dbRetry` on the `Jobs` cannot help inside a transaction**: after a failed statement Postgres has aborted it. The advance fails as a whole and steve retries the job.
+- **One copy of sqlkit.** The one-driver-per-pool rule holds among callers of the same copy of the package. If your dependency tree ends up with two (a version of steve or cron on another sqlkit minor), build the driver once and pass that, as above.
+
+A `Jobs` on a different pool is a different driver: none of the above applies to it, and its inserts are statements of their own. See [Persistence Guarantees](#persistence-guarantees--idempotency).
+
+## Upgrading to 3.0
+
+3.0 runs every statement through [`@marianmeres/sqlkit`](https://www.npmjs.com/package/@marianmeres/sqlkit) and moves to `@marianmeres/steve` 4 and `@marianmeres/cron` 4, which do the same. The database schema is unchanged: there is no migration to run. Code that hands one `pg.Pool` to `Jobs`, `Cron` and `Workflow` and calls the documented methods compiles as it is.
+
+### Changed
+
+- **Requires `@marianmeres/steve` 4 and `@marianmeres/cron` 4**, and Node 24.20+ or 26.6+ (sqlkit's floor). Both are source-compatible with their 3.x; their own upgrade notes cover what changes underneath.
+- **A job enqueued inside a transaction is part of it**, when the `Jobs` was given the same pool, client or driver as the `Workflow` — which the documented wiring always did. In 2.x steve inserted on a connection of its own, so the job stood apart from the instance write. Nothing to change; two windows the fence used to cover no longer open (a job claimed before its transaction committed, a job left behind by one that rolled back). See [The database](#the-database-a-pool-a-client-or-a-driver).
+- **`Workflow.db` is a sqlkit `Driver`**, not the `pg.Pool` you passed. Code that called `wf.db.connect()` or `wf.db.end()` keeps its own reference to the pool instead; `wf.db.query(text, params)` still works.
+- **`enqueueAdvance(payload)` and `enqueueEffect(handler, payload)` lost their first argument**, a database handle that was never used. They are internal, but public: a stub of `JobEnqueuer` in your tests drops the parameter.
+- **Database errors are sqlkit's.** A failed statement rejects with a `SqlError` (`ConnectionError`, `DeadlockError`, `UniqueViolationError`, …). `code` and `message` are node-postgres's; the original error is `cause`.
+- **An invalid `db` throws at construction**, a `TypeError` from `new Workflow()` or `createMigrate()`, not at the first query.
+- **Statements run on a checked-out connection** (`pool.connect()`), never through `pool.query()`. A wrapper around `pool.query` that logs or measures does not see them.
+- **The pool's `error` event has a listener.** sqlkit's driver listens to its pool (or client), so an idle connection the server dropped is a process warning; with no listener of your own it used to end the process.
+- **`createMigrate()` returns a `@marianmeres/migrate` 2 instance** over sqlkit's migrate wiring: a run holds an advisory lock, so replicas booting together wait for each other, and each version is a transaction of its own, committed with its version mark. `up("latest")` and `down(version)` are called as before. An existing `__workflow_migrations` table is read and continued as it is.
+- **The package no longer depends on `pg`.** It never imported it at runtime. Install the `pg` you build your pool with, as you already do.
+- **No new versions on JSR.** 2.2.0 is the last one there: sqlkit, steve 4 and cron 4 are published to npm only.
+
+### New
+
+- **`db` accepts a connected `pg.Client` or a sqlkit `Driver`** beside a pool, on `Workflow`, `createMigrate()` and `getHistory()`.
+- **Workflow calls join your transaction** when you share the driver: an instance, or an inbox signal, written together with your own rows.
+- **A matcher's failed statement no longer costs more than its own signal**: each matcher call runs in a savepoint of the tick's transaction.
 
 ## Breaking changes in 2.0
 
@@ -325,8 +380,8 @@ See [API.md](API.md) for the full reference. See [AGENTS.md](AGENTS.md) for the 
 ## Development
 
 Node LTS (`.node-version`), pnpm, Biome, `node:test`. The source is erasable-only
-TypeScript that Node runs directly; `dist/` is built only for publishing to npm. JSR is
-served the `.ts` source (`jsr.json`). The tests need a PostgreSQL database: copy
+TypeScript that Node runs directly; `dist/` is built only for publishing to npm. The
+tests need a PostgreSQL database: copy
 `.env.example` to `.env` and set the `TEST_PG_*` credentials (without them every
 database test is skipped).
 
@@ -334,7 +389,6 @@ database test is skipped).
 | ----------------------------------- | -------------------------------------------------------------------- |
 | `pnpm install`                      | installs the deps and the dev tooling                                |
 | `pnpm test` / `pnpm run test:watch` | `node --test` over `tests/**/*.test.ts`, one file at a time          |
-| `pnpm run test:deno`                | the same suite on Deno, resolved as JSR consumers see it             |
 | `pnpm run typecheck`                | `tsc --noEmit` over `src`, `tests`, `scripts` and the example server |
 | `pnpm run lint` / `pnpm run format` | `biome check .` read-only / with `--write`                           |
 | `pnpm run ci`                       | typecheck + lint + test, what CI runs                                |
@@ -343,8 +397,7 @@ database test is skipped).
 | `pnpm run example:build`            | type-checks and bundles `example/src` → `example/dist/bundle.js`     |
 | `pnpm run example:dev`              | the same, rebuilding on change                                       |
 | `pnpm run example:theme [name]`     | regenerates `example/theme.css` from a design-tokens theme           |
-| `pnpm run jsr:check`                | `deno publish --dry-run` with the `package.json` version             |
-| `pnpm run rp` / `pnpm run rpm`      | patch / minor release, then publish to npm and JSR                   |
+| `pnpm run rp` / `pnpm run rpm`      | patch / minor release, then publish to npm                           |
 
 ## License
 

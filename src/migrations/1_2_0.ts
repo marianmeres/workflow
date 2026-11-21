@@ -1,8 +1,4 @@
-import type pg from "pg";
-
-interface Ctx {
-	pool: pg.Pool;
-}
+import type { MigrateContext } from "@marianmeres/sqlkit/migrate";
 
 const SQL_UP = `
 ALTER TABLE __workflow_instances ADD COLUMN IF NOT EXISTS seq integer NOT NULL DEFAULT 0;
@@ -29,23 +25,11 @@ ALTER TABLE __workflow_instances DROP COLUMN IF EXISTS seq;
  * change: existing rows are not rewritten and start at `0`. The index is partial
  * on a transient state, so it stays tiny.
  */
-export async function up(ctx?: Record<string, unknown>): Promise<void> {
-	const { pool } = ctx as unknown as Ctx;
-	const client = await pool.connect();
-	try {
-		await client.query(SQL_UP);
-	} finally {
-		client.release();
-	}
+export async function up({ db }: MigrateContext): Promise<void> {
+	await db.exec(SQL_UP);
 }
 
 /** Reverse migration — drops `seq`. Destructive only of the fence itself. */
-export async function down(ctx?: Record<string, unknown>): Promise<void> {
-	const { pool } = ctx as unknown as Ctx;
-	const client = await pool.connect();
-	try {
-		await client.query(SQL_DOWN);
-	} finally {
-		client.release();
-	}
+export async function down({ db }: MigrateContext): Promise<void> {
+	await db.exec(SQL_DOWN);
 }

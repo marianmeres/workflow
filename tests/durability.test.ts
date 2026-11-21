@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Cron } from "@marianmeres/cron";
+import { toPgDriver } from "@marianmeres/sqlkit/pg";
 import { Jobs } from "@marianmeres/steve";
 import type pg from "pg";
 import { failEffectJob, type JobEnqueuer, runAdvance } from "../src/driver.ts";
@@ -28,11 +29,11 @@ function recordingEnqueuer() {
 	const advances: AdvanceJobPayload[] = [];
 	const effects: EffectJobPayload[] = [];
 	const enqueuer: JobEnqueuer = {
-		enqueueAdvance: (_c, payload) => {
+		enqueueAdvance: (payload) => {
 			advances.push(payload);
 			return Promise.resolve();
 		},
-		enqueueEffect: (_c, _handler, payload) => {
+		enqueueEffect: (_handler, payload) => {
 			effects.push(payload);
 			return Promise.resolve();
 		},
@@ -93,7 +94,7 @@ test("fence: a replayed initial advance dispatches its effect only once", {
 
 		// The duplicate steve delivers when a completion write fails: the very
 		// same payload, queued twice.
-		await workflow.enqueueAdvance(pool, {
+		await workflow.enqueueAdvance({
 			tenant_id: "fence-start",
 			instance_id: inst.id,
 			kind: "start",
@@ -129,7 +130,7 @@ test("fence: a duplicate effect-completion advance is a no-op, not a failure", {
 		const { advances, effects, enqueuer } = recordingEnqueuer();
 		const reg = registry();
 
-		await runAdvance(pool, reg, enqueuer, {
+		await runAdvance(toPgDriver(pool), reg, enqueuer, {
 			tenant_id: "fence-effect",
 			instance_id: inst.id,
 			kind: "start",
@@ -149,8 +150,8 @@ test("fence: a duplicate effect-completion advance is a no-op, not a failure", {
 			outcome_data: { stock: 3 },
 			handler: "checkInventory",
 		};
-		await runAdvance(pool, reg, enqueuer, completion);
-		await runAdvance(pool, reg, enqueuer, completion);
+		await runAdvance(toPgDriver(pool), reg, enqueuer, completion);
+		await runAdvance(toPgDriver(pool), reg, enqueuer, completion);
 
 		const row = await reread(pool, inst.id);
 		assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.RUNNING);
@@ -185,7 +186,7 @@ test("fence: a stale effect job's failure does not kill a moved-on instance", {
 		const { effects, enqueuer } = recordingEnqueuer();
 		const reg = registry();
 
-		await runAdvance(pool, reg, enqueuer, {
+		await runAdvance(toPgDriver(pool), reg, enqueuer, {
 			tenant_id: "fence-fail",
 			instance_id: inst.id,
 			kind: "start",
@@ -193,7 +194,7 @@ test("fence: a stale effect job's failure does not kill a moved-on instance", {
 		});
 		const staleEffect = effects[0];
 
-		await runAdvance(pool, reg, enqueuer, {
+		await runAdvance(toPgDriver(pool), reg, enqueuer, {
 			tenant_id: "fence-fail",
 			instance_id: inst.id,
 			kind: "effect",
@@ -204,7 +205,7 @@ test("fence: a stale effect job's failure does not kill a moved-on instance", {
 		const moved = await reread(pool, inst.id);
 
 		// The reaper marks the long-abandoned checkInventory job expired.
-		await failEffectJob(pool, staleEffect, "steve: expired");
+		await failEffectJob(toPgDriver(pool), staleEffect, "steve: expired");
 
 		const after = await reread(pool, inst.id);
 		assert.deepStrictEqual(after.execution_state, moved.execution_state);
@@ -217,7 +218,7 @@ test("fence: a stale effect job's failure does not kill a moved-on instance", {
 		);
 
 		// Same call, current fence: now it must fail the instance.
-		await failEffectJob(pool, effects[1], "steve: expired");
+		await failEffectJob(toPgDriver(pool), effects[1], "steve: expired");
 		assert.deepStrictEqual(
 			(await reread(pool, inst.id)).execution_state,
 			EXECUTION_STATE.FAILED,
@@ -260,19 +261,19 @@ test("poke: two scheduler ticks over one due row apply TIMEOUT once", {
 		const { effects, enqueuer } = recordingEnqueuer();
 		const reg = registry();
 		const base = { tenant_id: "poke-timeout", instance_id: inst.id };
-		await runAdvance(pool, reg, enqueuer, {
+		await runAdvance(toPgDriver(pool), reg, enqueuer, {
 			...base,
 			kind: "start",
 			expected_seq: inst.seq,
 		});
-		await runAdvance(pool, reg, enqueuer, {
+		await runAdvance(toPgDriver(pool), reg, enqueuer, {
 			...base,
 			kind: "effect",
 			expected_seq: effects[0].seq,
 			outcome: "LOW",
 			handler: "checkInventory",
 		});
-		await runAdvance(pool, reg, enqueuer, {
+		await runAdvance(toPgDriver(pool), reg, enqueuer, {
 			...base,
 			kind: "effect",
 			expected_seq: effects[1].seq,
@@ -489,7 +490,7 @@ test("expired: a crashed effect job is re-dispatched and the workflow completes"
 		// Dispatch the effect with no worker running, so the job below is
 		// guaranteed to be the one we crash.
 		const inst = await seedInstance(pool, "expire-redispatch");
-		await runAdvance(pool, reg, workflow, {
+		await runAdvance(toPgDriver(pool), reg, workflow, {
 			tenant_id: "expire-redispatch",
 			instance_id: inst.id,
 			kind: "start",
@@ -540,7 +541,7 @@ test("expired: the instance fails once the redispatch budget is spent", {
 
 	try {
 		const inst = await seedInstance(pool, "expire-limit");
-		await runAdvance(pool, reg, workflow, {
+		await runAdvance(toPgDriver(pool), reg, workflow, {
 			tenant_id: "expire-limit",
 			instance_id: inst.id,
 			kind: "start",

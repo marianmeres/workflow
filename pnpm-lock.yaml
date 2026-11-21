@@ -167,26 +167,23 @@ importers:
   .:
     dependencies:
       '@marianmeres/clog':
-        specifier: ^3.23.0
+        specifier: ^3.23.1
         version: 3.23.1
       '@marianmeres/cron':
-        specifier: ^3.3.0
-        version: 3.3.0
+        specifier: ^4.0.1
+        version: 4.0.1
       '@marianmeres/fsm':
         specifier: ^3.1.0
         version: 3.1.0
       '@marianmeres/migrate':
-        specifier: ^1.3.1
-        version: 1.3.2
+        specifier: ^2.0.0
+        version: 2.0.0
+      '@marianmeres/sqlkit':
+        specifier: ^0.3.2
+        version: 0.3.2
       '@marianmeres/steve':
-        specifier: ^3.1.0
-        version: 3.1.2
-      '@types/pg':
-        specifier: ^8.23.1
-        version: 8.23.1
-      pg:
-        specifier: ^8.23.1
-        version: 8.23.1
+        specifier: ^4.3.0
+        version: 4.3.0
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.6.8
@@ -206,6 +203,12 @@ importers:
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -459,16 +462,13 @@ packages:
   '@marianmeres/cron-parser@1.0.1':
     resolution: {integrity: sha512-m81FHzAjl0lL4WTFuJb7Kj9IoiN23Hp3hG38YRl217+tLdJkcHaVvxcCEPUkQiCX5n12i/HgrJt6kXRD7oK/aA==}
 
-  '@marianmeres/cron@3.3.0':
-    resolution: {integrity: sha512-lMjO1AHrVRFpTOHQqSaTlaGF7A6eVs8vU1i8Z+UIWTIySV1qq/6jFW9ethfpX+/bC87t4aFv5eF0uIo6WIIflg==}
+  '@marianmeres/cron@4.0.1':
+    resolution: {integrity: sha512-KmubWkp+9FavLqLbq1CNJXCT7Ak98D5vc6TcQ4InOP2GIdLB/hti6e28jwrAqlQ6V3p530Dz94QF2pD3SN84Qw==}
     peerDependencies:
       ajv: ^8.20.0
     peerDependenciesMeta:
       ajv:
         optional: true
-
-  '@marianmeres/data-to-sql-params@1.6.0':
-    resolution: {integrity: sha512-fi3a/UsSaejPpgSJaJr/0Tvac/cnEWENPgYkWYCMQ7UrsE3veow1ReSbkD5s21FZF5chnDlgQrcDGTPGsYFQsQ==}
 
   '@marianmeres/demino@2.1.1':
     resolution: {integrity: sha512-8aZ6BCC+fxpHaNQ6nQ1CTbIzm7U2r5wmzAPcKrDK8hiZ5O9IZ5i+JKA9zG3OnVLPpzwKq7VO+Skzhi1WM2ECog==}
@@ -494,8 +494,8 @@ packages:
   '@marianmeres/midware@1.5.0':
     resolution: {integrity: sha512-hZ6PgwHNfmWo7CeAt607xfTvlsK4mvaHuMdcFTvmVhGzs4bVEDVA2L4WaRjWHxWwEeO1/vMWJDkd0OArc2TyJQ==}
 
-  '@marianmeres/migrate@1.3.2':
-    resolution: {integrity: sha512-1+bbiK7ge4obqFwutiDyRicgkahf9R2+BQ6sY1ILrbFH3kYWdOgO8n5i1DONTP7LZ/9ER9CXPlJzRRaQ5l5nfw==}
+  '@marianmeres/migrate@2.0.0':
+    resolution: {integrity: sha512-ro5bQGW9MvW/Cb5sIIPtWwQyEQr3alutIQvDzlLPnV5fuEKSiyNKXYeVbIYp0g5iPzVr7PfJ2HmnYbeMJtc2Ow==}
 
   '@marianmeres/modelize@3.0.0':
     resolution: {integrity: sha512-UR5A+Ey8ybchM7JcPt+mYdo7VFarO/bzmIRHDOCj6ysb+ZDHnCVYu9CLSgchiPM0VS5K6B9SiFj+C0Tbmgigfg==}
@@ -522,9 +522,13 @@ packages:
   '@marianmeres/simple-router@3.5.0':
     resolution: {integrity: sha512-MAL/SSAo0FgJcOZh4A500JXAHRbq7jUMcnMCwhQq1ekkJikEN4ZG+rFUGqhmKswX65fhksC3KCG4v0DqFZAXUQ==}
 
-  '@marianmeres/steve@3.1.2':
-    resolution: {integrity: sha512-PSBS6Wp4z91tR+GHVhNl90Cl/lBp+Iz78tn7usihIS8PVpIaCruJSpMca6FgFU9PUGe5Xykh/dgfwtie0q49Ng==}
-    engines: {node: '>=24.12'}
+  '@marianmeres/sqlkit@0.3.2':
+    resolution: {integrity: sha512-qBzSJynergOmnDhuO4R42pR6Tt7jOGBhkj1ClQ4tEe1nZSmdsz4JYEMSyruDASZyAnbqoYDWdtJ74bJaEIqoUQ==}
+    engines: {node: ^24.20.0 || >=26.6.0}
+
+  '@marianmeres/steve@4.3.0':
+    resolution: {integrity: sha512-3WAX6nwaU4hHMcMuC0+6WkrmR3o1UyQvmz0gLJh7+2DpHyrgJlFJ22nxuWSmdQvCj/rAKHHO6w2A0PeqyMNpnQ==}
+    engines: {node: ^24.20.0 || >=26.6.0}
 
   '@marianmeres/vanilla@1.10.1':
     resolution: {integrity: sha512-VEevMf0yWZxONDwyQ8Z2DBXZWVyV3ccK8fek9W/pUTjcgx10nmB+j/W0qEcsJ+4ggaCHuSBpLTvhPUDufILMLA==}
@@ -863,20 +867,16 @@ snapshots:
 
   '@marianmeres/cron-parser@1.0.1': {}
 
-  '@marianmeres/cron@3.3.0':
+  '@marianmeres/cron@4.0.1':
     dependencies:
       '@marianmeres/clog': 3.23.1
       '@marianmeres/cron-parser': 1.0.1
       '@marianmeres/modelize': 3.0.0
       '@marianmeres/parse-boolean': 2.2.0
       '@marianmeres/pubsub': 3.1.0
-      '@types/pg': 8.23.1
-      pg: 8.23.1
+      '@marianmeres/sqlkit': 0.3.2
     transitivePeerDependencies:
       - '@marianmeres/batch'
-      - pg-native
-
-  '@marianmeres/data-to-sql-params@1.6.0': {}
 
   '@marianmeres/demino@2.1.1':
     dependencies:
@@ -906,7 +906,7 @@ snapshots:
 
   '@marianmeres/midware@1.5.0': {}
 
-  '@marianmeres/migrate@1.3.2':
+  '@marianmeres/migrate@2.0.0':
     dependencies:
       '@marianmeres/item-collection': 1.4.3
       '@marianmeres/semver': 1.0.1
@@ -927,17 +927,18 @@ snapshots:
     dependencies:
       '@marianmeres/pubsub': 3.1.0
 
-  '@marianmeres/steve@3.1.2':
+  '@marianmeres/sqlkit@0.3.2':
+    dependencies:
+      '@marianmeres/migrate': 2.0.0
+
+  '@marianmeres/steve@4.3.0':
     dependencies:
       '@marianmeres/clog': 3.23.1
-      '@marianmeres/data-to-sql-params': 1.6.0
       '@marianmeres/parse-boolean': 2.2.0
       '@marianmeres/pubsub': 3.1.0
-      '@types/pg': 8.23.1
-      pg: 8.23.1
+      '@marianmeres/sqlkit': 0.3.2
     transitivePeerDependencies:
       - '@marianmeres/batch'
-      - pg-native
 
   '@marianmeres/vanilla@1.10.1': {}
 

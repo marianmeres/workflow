@@ -1,5 +1,6 @@
+import type { Driver } from "@marianmeres/sqlkit";
+import { type PgDb, toPgDriver } from "@marianmeres/sqlkit/pg";
 import { JOB_STATUS, type Job, type Jobs } from "@marianmeres/steve";
-import type pg from "pg";
 import {
 	effectJobType,
 	failAdvanceJob,
@@ -18,7 +19,6 @@ import {
 	lockInstance,
 	updateInstance,
 } from "./persistence/instances.ts";
-import { withTransaction } from "./persistence/tx.ts";
 import { WorkflowRegistry } from "./registry.ts";
 import {
 	type AdvanceJobPayload,
@@ -44,8 +44,20 @@ const attachedWorkflows = new WeakMap<Jobs, Workflow>();
 
 /** Options accepted by {@link Workflow}. */
 export interface WorkflowOptions {
-	/** PostgreSQL pool. Used for direct SQL (persistence helpers, transactions). */
-	db: pg.Pool;
+	/**
+	 * The database: a node-postgres `pg.Pool` (the recommendation), a connected
+	 * `pg.Client`, or a `@marianmeres/sqlkit` `Driver` of the `pg` dialect. A
+	 * pool or a client is turned into sqlkit's driver for it (`toPgDriver`), which
+	 * sqlkit keeps one of per pool and per client. Never closed here: ending it
+	 * stays the caller's.
+	 *
+	 * Give `jobs` the same one. A `Jobs` on the same pool, client or driver
+	 * shares the workflow's transactions, so an instance and the job that moves
+	 * it are written together or not at all. A `Jobs` with a database connection
+	 * of its own still works: its inserts stand alone, and the `seq` fence covers
+	 * what that leaves open.
+	 */
+	db: PgDb;
 	/**
 	 * Externally-owned `@marianmeres/steve` `Jobs` instance. The framework
 	 * registers its handlers (`workflow.advance` + `workflow.effect.<name>`) on
@@ -106,7 +118,8 @@ export interface WorkflowOptions {
  * accept an externally-owned `Cron` instance the same way.
  */
 export class Workflow implements JobEnqueuer {
-	readonly db: pg.Pool;
+	/** The sqlkit driver every statement runs on: `toPgDriver(options.db)`. */
+	readonly db: Driver;
 	readonly jobs: Jobs;
 	readonly tenantId: string;
 	readonly registry: WorkflowRegistry;
@@ -126,7 +139,6 @@ export class Workflow implements JobEnqueuer {
 					"Call detach() on it first, or pass a separate Jobs instance.",
 			);
 		}
-		this.db = options.db;
 		this.jobs = options.jobs;
 		this.tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
 		this.registry = new WorkflowRegistry({
@@ -134,6 +146,10 @@ export class Workflow implements JobEnqueuer {
 			handlers: options.handlers,
 			matchers: options.matchers,
 		});
+		// Throws a TypeError for anything that is not a pool, a client or a driver
+		// of the pg dialect: here, not at the first query. After the registry, so
+		// a definition that does not validate is still what gets reported first.
+		this.db = toPgDriver(options.db);
 		this.#effectMaxAttempts = options.effectMaxAttempts ?? 3;
 		this.#effectMaxAttemptDurationMs = options.effectMaxAttemptDurationMs ?? 0;
 		this.#advanceMaxAttempts = options.advanceMaxAttempts ?? 10;
@@ -248,7 +264,7 @@ export class Workflow implements JobEnqueuer {
 		clog.debug?.(
 			`effect ${payload.handler} expired; re-dispatch #${next} (job ${job.uid})`,
 		);
-		await this.enqueueEffect(this.db, payload.handler, {
+		await this.enqueueEffect(payload.handler, {
 			...payload,
 			redispatch: next,
 		});
@@ -266,7 +282,7 @@ export class Workflow implements JobEnqueuer {
 			return;
 		}
 		clog.debug?.(`advance expired; re-dispatch #${next} (job ${job.uid})`);
-		await this.enqueueAdvance(this.db, { ...payload, redispatch: next });
+		await this.enqueueAdvance({ ...payload, redispatch: next });
 	}
 
 	async #failAdvance(job: Job, payload: AdvanceJobPayload): Promise<void> {
@@ -280,26 +296,23 @@ export class Workflow implements JobEnqueuer {
 		);
 	}
 
-	/** Internal — used by the driver to enqueue an advance job. */
-	async enqueueAdvance(
-		_client: pg.PoolClient | pg.Client | pg.Pool,
-		payload: AdvanceJobPayload,
-	): Promise<void> {
-		// Steve creates within its own connection/tx; passing the locked client
-		// would not gain us atomicity vs steve's bookkeeping. The advance is
-		// fenced (`expected_seq`), so an enqueue-but-no-commit race costs at most
-		// a duplicate job that no-ops.
+	/**
+	 * Internal — used by the driver to enqueue an advance job.
+	 *
+	 * Where the insert lands is decided by where this is called, not by a handle:
+	 * inside a `db.transaction()` callback, with a `Jobs` that shares this
+	 * workflow's driver, the job is part of that transaction. Otherwise it is a
+	 * statement of its own — and the advance is fenced (`expected_seq`), so a job
+	 * that outlives a rolled-back transaction, or runs twice, is a no-op.
+	 */
+	async enqueueAdvance(payload: AdvanceJobPayload): Promise<void> {
 		await this.jobs.create(JOB_TYPE_ADVANCE, payload, {
 			max_attempts: this.#advanceMaxAttempts,
 		});
 	}
 
-	/** Internal — used by the driver to enqueue an effect job. */
-	async enqueueEffect(
-		_client: pg.PoolClient | pg.Client | pg.Pool,
-		handler: string,
-		payload: EffectJobPayload,
-	): Promise<void> {
+	/** Internal — used by the driver to enqueue an effect job. See {@link enqueueAdvance}. */
+	async enqueueEffect(handler: string, payload: EffectJobPayload): Promise<void> {
 		await this.jobs.create(effectJobType(handler), payload, {
 			max_attempts: this.#effectMaxAttempts,
 			max_attempt_duration_ms: this.#effectMaxAttemptDurationMs,
@@ -333,11 +346,14 @@ export class Workflow implements JobEnqueuer {
 				? def.fsm.context()
 				: structuredClone(def.fsm.context ?? {});
 		// One transaction: a throwing enqueue rolls the instance back rather than
-		// leaving a row nothing will ever advance. Steve inserts on its own
-		// connection, so the job can be claimed before this commits — the advance
-		// throws on the not-yet-visible row and steve retries it.
-		return await withTransaction(this.db, async (client) => {
-			const row = await createInstance(client, {
+		// leaving a row nothing will ever advance. With a `Jobs` on this driver the
+		// job is in the transaction too, so row, history and job commit together.
+		// A `Jobs` on a connection of its own inserts outside it: the job can then
+		// be claimed before this commits (the advance throws on the not-yet-visible
+		// row and steve retries it), and outlives a rollback (the orphan finds no
+		// row and steve gives up on it).
+		return await this.db.transaction(async (tx) => {
+			const row = await createInstance(tx, {
 				tenant_id: this.tenantId,
 				definition_id: input.definitionId,
 				definition_version: input.definitionVersion,
@@ -345,7 +361,7 @@ export class Workflow implements JobEnqueuer {
 				context: { ...defaults, ...input.context },
 				correlation_token: input.correlationToken ?? null,
 			});
-			await appendHistory(client, {
+			await appendHistory(tx, {
 				tenant_id: this.tenantId,
 				instance_id: row.id,
 				event_type: HISTORY_EVENT.CREATED,
@@ -382,8 +398,8 @@ export class Workflow implements JobEnqueuer {
 	 * @param reason - free-form, recorded on the `cancelled` history row.
 	 */
 	async cancel(id: string, reason?: string): Promise<boolean> {
-		return await withTransaction(this.db, async (client) => {
-			const row = await lockInstance(client, id);
+		return await this.db.transaction(async (tx) => {
+			const row = await lockInstance(tx, id);
 			if (!row || row.tenant_id !== this.tenantId) return false;
 			if (
 				row.execution_state === EXECUTION_STATE.COMPLETED ||
@@ -393,7 +409,7 @@ export class Workflow implements JobEnqueuer {
 				return false;
 			}
 			await updateInstance(
-				client,
+				tx,
 				row.id,
 				{
 					execution_state: EXECUTION_STATE.CANCELLED,
@@ -402,7 +418,7 @@ export class Workflow implements JobEnqueuer {
 				},
 				{ bumpSeq: true },
 			);
-			await appendHistory(client, {
+			await appendHistory(tx, {
 				tenant_id: this.tenantId,
 				instance_id: row.id,
 				event_type: HISTORY_EVENT.CANCELLED,
@@ -432,15 +448,15 @@ export class Workflow implements JobEnqueuer {
 	 *   stale, so a late completion is dropped.
 	 */
 	async retry(id: string, opts: { force?: boolean } = {}): Promise<boolean> {
-		const settled = await withTransaction(this.db, async (client) => {
-			const row = await lockInstance(client, id);
+		const settled = await this.db.transaction(async (tx) => {
+			const row = await lockInstance(tx, id);
 			if (!row || row.tenant_id !== this.tenantId) return null;
 			const allowed =
 				row.execution_state === EXECUTION_STATE.FAILED ||
 				(opts.force === true && row.execution_state === EXECUTION_STATE.RUNNING);
 			if (!allowed) return null;
 			const updated = await updateInstance(
-				client,
+				tx,
 				row.id,
 				{
 					execution_state: EXECUTION_STATE.PENDING,
@@ -448,7 +464,7 @@ export class Workflow implements JobEnqueuer {
 				},
 				{ bumpSeq: true },
 			);
-			await appendHistory(client, {
+			await appendHistory(tx, {
 				tenant_id: this.tenantId,
 				instance_id: row.id,
 				event_type: HISTORY_EVENT.RETRIED,
@@ -458,11 +474,12 @@ export class Workflow implements JobEnqueuer {
 			return updated;
 		});
 		if (!settled) return false;
-		// After the commit, not inside it: an advance claimed before the commit
-		// landed would see the row still `failed` at the old `seq` and drop itself
-		// as stale. A crash in this gap leaves a `pending` row, which the
-		// scheduler's stale-pending scan re-pokes.
-		await this.enqueueAdvance(this.db, {
+		// After the commit, not inside it: with a `Jobs` on a connection of its
+		// own, an advance claimed before the commit landed would see the row still
+		// `failed` at the old `seq` and drop itself as stale. A crash in this gap
+		// leaves a `pending` row, which the scheduler's stale-pending scan re-pokes.
+		// (Called from inside a caller's transaction, this is still inside that one.)
+		await this.enqueueAdvance({
 			tenant_id: this.tenantId,
 			instance_id: settled.id,
 			kind: "start",

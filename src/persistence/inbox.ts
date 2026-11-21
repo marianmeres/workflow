@@ -1,18 +1,27 @@
-import type pg from "pg";
+import { type Driver, insert, json, raw, sql, update } from "@marianmeres/sqlkit";
 import type { InboxRow } from "../types.ts";
 
-type Executor = pg.Pool | pg.PoolClient | pg.Client;
+const TABLE = "__workflow_inbox";
 
-const SELECT_COLUMNS = `
-	id, tenant_id, received_at, source, correlation_token, payload, processed_at
-`;
+/** Every column of an {@link InboxRow}, in the order a read returns them. */
+const COLUMNS = [
+	"id",
+	"tenant_id",
+	"received_at",
+	"source",
+	"correlation_token",
+	"payload",
+	"processed_at",
+] as const;
+
+const SELECT_COLUMNS = raw(COLUMNS.join(", "));
 
 /**
  * Inserts an external signal into `__workflow_inbox`. The correlator will
  * pick it up on its next tick and attempt to match it to a waiting instance.
  */
 export async function appendInbox(
-	exec: Executor,
+	db: Driver,
 	input: {
 		tenant_id: string;
 		source: string;
@@ -20,62 +29,57 @@ export async function appendInbox(
 		payload: Record<string, unknown>;
 	},
 ): Promise<InboxRow> {
-	const r = await exec.query<InboxRow>(
-		`INSERT INTO __workflow_inbox (tenant_id, source, correlation_token, payload)
-		 VALUES ($1, $2, $3, $4::jsonb)
-		 RETURNING ${SELECT_COLUMNS}`,
-		[
-			input.tenant_id,
-			input.source,
-			input.correlation_token,
-			JSON.stringify(input.payload),
-		],
+	const { rows } = await db.query<InboxRow>(
+		insert(
+			TABLE,
+			{
+				tenant_id: input.tenant_id,
+				source: input.source,
+				correlation_token: input.correlation_token,
+				payload: json(input.payload),
+			},
+			{ returning: COLUMNS },
+		),
 	);
-	return r.rows[0];
+	return rows[0];
 }
 
 /**
  * Claims a batch of unprocessed inbox rows for the tenant. Uses
  * `FOR UPDATE SKIP LOCKED` so two concurrent correlator workers don't grab
- * the same row. Caller MUST be inside a transaction and either mark them
- * processed or roll back.
+ * the same row. Call it inside a `db.transaction()` callback, which either
+ * marks them processed or leaves them for the next tick: the claim lasts as
+ * long as that transaction.
  */
 export async function claimUnprocessed(
-	client: pg.PoolClient | pg.Client,
+	db: Driver,
 	tenant_id: string,
 	limit: number = 100,
 ): Promise<InboxRow[]> {
-	const r = await client.query<InboxRow>(
-		`SELECT ${SELECT_COLUMNS} FROM __workflow_inbox
-		  WHERE tenant_id = $1
-		    AND processed_at IS NULL
-		  ORDER BY received_at
-		  LIMIT $2
-		  FOR UPDATE SKIP LOCKED`,
-		[tenant_id, limit],
+	const { rows } = await db.query<InboxRow>(
+		sql`SELECT ${SELECT_COLUMNS} FROM __workflow_inbox
+		     WHERE tenant_id = ${tenant_id}
+		       AND processed_at IS NULL
+		     ORDER BY received_at
+		     LIMIT ${limit}
+		     FOR UPDATE SKIP LOCKED`,
 	);
-	return r.rows;
+	return rows;
 }
 
 /**
- * Loads a single inbox row with a row-level lock — caller MUST be inside a
- * transaction. Used by the advance to mark delivery in the same transaction as
- * the transition it triggers.
+ * Loads a single inbox row with a row-level lock, held until the transaction
+ * this is called in ends. Used by the advance to mark delivery in the same
+ * transaction as the transition it triggers.
  */
-export async function lockInboxRow(
-	client: pg.PoolClient | pg.Client,
-	id: string,
-): Promise<InboxRow | null> {
-	const r = await client.query<InboxRow>(
-		`SELECT ${SELECT_COLUMNS} FROM __workflow_inbox WHERE id = $1 FOR UPDATE`,
-		[id],
+export async function lockInboxRow(db: Driver, id: string): Promise<InboxRow | null> {
+	const { rows } = await db.query<InboxRow>(
+		sql`SELECT ${SELECT_COLUMNS} FROM __workflow_inbox WHERE id = ${id} FOR UPDATE`,
 	);
-	return r.rows[0] ?? null;
+	return rows[0] ?? null;
 }
 
 /** Marks an inbox row as processed (sets `processed_at = now()`). */
-export async function markProcessed(exec: Executor, id: string): Promise<void> {
-	await exec.query(`UPDATE __workflow_inbox SET processed_at = now() WHERE id = $1`, [
-		id,
-	]);
+export async function markProcessed(db: Driver, id: string): Promise<void> {
+	await db.query(update(TABLE, { processed_at: raw("now()") }, { id }));
 }

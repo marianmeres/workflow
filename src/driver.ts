@@ -1,10 +1,9 @@
 import { FSM } from "@marianmeres/fsm";
-import type pg from "pg";
+import type { Driver } from "@marianmeres/sqlkit";
 import { clog } from "./log.ts";
 import { appendHistory } from "./persistence/history.ts";
 import { lockInboxRow, markProcessed } from "./persistence/inbox.ts";
-import { lockInstance, updateInstance } from "./persistence/instances.ts";
-import { withTransaction } from "./persistence/tx.ts";
+import { findInstance, lockInstance, updateInstance } from "./persistence/instances.ts";
 import type { WorkflowRegistry } from "./registry.ts";
 import {
 	type AdvanceJobPayload,
@@ -54,17 +53,16 @@ function advanceKind(payload: AdvanceJobPayload): AdvanceKind {
 /**
  * Function the driver uses to enqueue follow-up steve jobs. Supplied by the
  * `Workflow` class — the driver itself doesn't reach back into steve.Jobs.
+ *
+ * Neither method takes a database handle: where the insert lands is decided by
+ * where the call is made. Called inside a `db.transaction()` callback, on a
+ * queue that shares the workflow's driver, the job is part of that transaction;
+ * anywhere else, and always on a queue with a database connection of its own,
+ * it is a statement of its own.
  */
 export interface JobEnqueuer {
-	enqueueAdvance(
-		client: pg.PoolClient | pg.Client | pg.Pool,
-		payload: AdvanceJobPayload,
-	): Promise<void>;
-	enqueueEffect(
-		client: pg.PoolClient | pg.Client | pg.Pool,
-		handler: string,
-		payload: EffectJobPayload,
-	): Promise<void>;
+	enqueueAdvance(payload: AdvanceJobPayload): Promise<void>;
+	enqueueEffect(handler: string, payload: EffectJobPayload): Promise<void>;
 }
 
 /**
@@ -77,7 +75,8 @@ const MAX_PURE_HOPS = 64;
 /**
  * The `workflow.advance` job body.
  *
- * Wrapped in a single PG transaction:
+ * Wrapped in a single PG transaction (`db.transaction()`; a call made from
+ * inside a caller's own transaction on the same driver joins that one):
  * 1. Lock the instance row.
  * 2. If in a terminal execution_state, no-op.
  * 2b. If the payload's fence (`expected_seq`) does not match the locked row, or
@@ -94,7 +93,7 @@ const MAX_PURE_HOPS = 64;
  *    - suspending → mark waiting, set wake_at/correlation_token, return.
  */
 export async function runAdvance(
-	pool: pg.Pool,
+	db: Driver,
 	registry: WorkflowRegistry,
 	enqueuer: JobEnqueuer,
 	payload: AdvanceJobPayload,
@@ -103,13 +102,15 @@ export async function runAdvance(
 	const tenant_id = payloadTenantId(payload);
 	const kind = advanceKind(payload);
 
-	await withTransaction(pool, async (client) => {
-		const row = await lockInstance(client, instance_id);
+	await db.transaction(async (tx) => {
+		const row = await lockInstance(tx, instance_id);
 		if (!row) {
-			// Also the window where the creating transaction has not committed yet
-			// (steve's job insert is autocommit on its own connection, so the job
-			// can be claimed first). Throw rather than drop the only job the
-			// instance will ever get — steve retries.
+			// Also the window where the creating transaction has not committed yet:
+			// a queue on a database connection of its own inserts the job outside
+			// that transaction, so the job can be claimed first. (A queue that
+			// shares the workflow's driver inserts it inside, and never gets here.)
+			// Throw rather than drop the only job the instance will ever get —
+			// steve retries.
 			throw new Error(`advance: instance ${instance_id} not found`);
 		}
 
@@ -166,7 +167,7 @@ export async function runAdvance(
 		let outcome_data = payload.outcome_data;
 		let inbox: InboxRow | null = null;
 		if (payload.kind === "signal" && payload.inbox_id) {
-			inbox = await lockInboxRow(client, payload.inbox_id);
+			inbox = await lockInboxRow(tx, payload.inbox_id);
 			if (!inbox || inbox.processed_at) {
 				clog.debug?.(
 					`advance: inbox row ${payload.inbox_id} already delivered; no-op`,
@@ -190,7 +191,7 @@ export async function runAdvance(
 			def = registry.requireDefinition(row.definition_id, row.definition_version);
 		} catch (e) {
 			await failInstance(
-				client,
+				tx,
 				row,
 				`Unknown definition ${row.definition_id}@${row.definition_version}: ${String(
 					e,
@@ -221,7 +222,7 @@ export async function runAdvance(
 				false,
 			);
 			if (result === null) {
-				await appendHistory(client, {
+				await appendHistory(tx, {
 					tenant_id,
 					instance_id,
 					event_type: HISTORY_EVENT.TRANSITION_REJECTED,
@@ -229,7 +230,7 @@ export async function runAdvance(
 					data: { outcome, outcome_data, reason: "fsm rejected transition" },
 				});
 				await failInstance(
-					client,
+					tx,
 					row,
 					`fsm rejected outcome "${outcome}" at state "${before}"`,
 				);
@@ -240,7 +241,7 @@ export async function runAdvance(
 			// what the handler explicitly returned in `HandlerResult.context`
 			// (merged above).
 			if (kind === "effect" && payload.handler) {
-				await appendHistory(client, {
+				await appendHistory(tx, {
 					tenant_id,
 					instance_id,
 					event_type: HISTORY_EVENT.EFFECT_COMPLETED,
@@ -249,16 +250,16 @@ export async function runAdvance(
 				});
 			}
 			if (inbox) {
-				await appendHistory(client, {
+				await appendHistory(tx, {
 					tenant_id,
 					instance_id,
 					event_type: HISTORY_EVENT.SIGNAL_RECEIVED,
 					from_node: before,
 					data: { inbox_id: inbox.id, source: inbox.source },
 				});
-				await markProcessed(client, inbox.id);
+				await markProcessed(tx, inbox.id);
 			}
-			await appendHistory(client, {
+			await appendHistory(tx, {
 				tenant_id,
 				instance_id,
 				event_type:
@@ -273,18 +274,14 @@ export async function runAdvance(
 		for (let hop = 0; hop < MAX_PURE_HOPS; hop++) {
 			const meta = positioned.getCurrentMeta<NodeMeta>();
 			if (!meta) {
-				await failInstance(
-					client,
-					row,
-					`state "${positioned.state}" has no meta`,
-				);
+				await failInstance(tx, row, `state "${positioned.state}" has no meta`);
 				return;
 			}
 
 			switch (meta.kind) {
 				case "terminal": {
 					await updateInstance(
-						client,
+						tx,
 						instance_id,
 						{
 							cursor: positioned.state,
@@ -296,7 +293,7 @@ export async function runAdvance(
 						},
 						{ bumpSeq: true },
 					);
-					await appendHistory(client, {
+					await appendHistory(tx, {
 						tenant_id,
 						instance_id,
 						event_type: HISTORY_EVENT.COMPLETED,
@@ -307,7 +304,7 @@ export async function runAdvance(
 				case "effectful": {
 					// Persist context (any guards/actions may have updated it) + flip to running.
 					const settled = await updateInstance(
-						client,
+						tx,
 						instance_id,
 						{
 							cursor: positioned.state,
@@ -319,14 +316,19 @@ export async function runAdvance(
 						},
 						{ bumpSeq: true },
 					);
-					await enqueuer.enqueueEffect(client, meta.handler, {
+					// Issued inside this transaction's callback: on a queue that
+					// shares the workflow's driver the effect job commits with the
+					// row it was dispatched from, or not at all (a transactional
+					// outbox). On a queue with a connection of its own the insert
+					// stands alone, and `runEffect`'s fence covers the gap.
+					await enqueuer.enqueueEffect(meta.handler, {
 						tenant_id,
 						instance_id,
 						handler: meta.handler,
 						seq: settled.seq,
 						cursor: settled.cursor,
 					});
-					await appendHistory(client, {
+					await appendHistory(tx, {
 						tenant_id,
 						instance_id,
 						event_type: HISTORY_EVENT.EFFECT_DISPATCHED,
@@ -342,7 +344,7 @@ export async function runAdvance(
 					// The token is whatever create() set or the handler returned — the
 					// driver never generates one.
 					const settled = await updateInstance(
-						client,
+						tx,
 						instance_id,
 						{
 							cursor: positioned.state,
@@ -366,7 +368,7 @@ export async function runAdvance(
 								`with no correlation_token — no signal can reach it`,
 						);
 					}
-					await appendHistory(client, {
+					await appendHistory(tx, {
 						tenant_id,
 						instance_id,
 						event_type: HISTORY_EVENT.TRANSITION,
@@ -383,7 +385,7 @@ export async function runAdvance(
 						false,
 					);
 					if (result === null) {
-						await appendHistory(client, {
+						await appendHistory(tx, {
 							tenant_id,
 							instance_id,
 							event_type: HISTORY_EVENT.TRANSITION_REJECTED,
@@ -394,13 +396,13 @@ export async function runAdvance(
 							},
 						});
 						await failInstance(
-							client,
+							tx,
 							row,
 							`pure state "${before}" did not route on ENTER`,
 						);
 						return;
 					}
-					await appendHistory(client, {
+					await appendHistory(tx, {
 						tenant_id,
 						instance_id,
 						event_type: HISTORY_EVENT.TRANSITION,
@@ -413,7 +415,7 @@ export async function runAdvance(
 				}
 				default: {
 					await failInstance(
-						client,
+						tx,
 						row,
 						`unknown meta.kind "${String(
 							(meta as { kind?: string }).kind,
@@ -425,7 +427,7 @@ export async function runAdvance(
 		}
 
 		await failInstance(
-			client,
+			tx,
 			row,
 			`exceeded ${MAX_PURE_HOPS} pure-state hops (likely cycle)`,
 		);
@@ -433,21 +435,21 @@ export async function runAdvance(
 }
 
 async function failInstance(
-	client: pg.PoolClient | pg.Client,
+	db: Driver,
 	row: WorkflowInstanceRow,
 	reason: string,
 	extra: Record<string, unknown> = {},
 ): Promise<void> {
 	clog.error?.(`workflow instance ${row.id} failed: ${reason}`);
 	await updateInstance(
-		client,
+		db,
 		row.id,
 		{
 			execution_state: EXECUTION_STATE.FAILED,
 		},
 		{ bumpSeq: true },
 	);
-	await appendHistory(client, {
+	await appendHistory(db, {
 		tenant_id: row.tenant_id,
 		instance_id: row.id,
 		event_type: HISTORY_EVENT.FAILED,
@@ -466,13 +468,13 @@ async function failInstance(
  * must not fail the instance that later one moved on.
  */
 export async function failAdvanceJob(
-	pool: pg.Pool,
+	db: Driver,
 	payload: AdvanceJobPayload,
 	reason: string,
 	jobUid?: string,
 ): Promise<void> {
-	await withTransaction(pool, async (client) => {
-		const row = await lockInstance(client, payload.instance_id);
+	await db.transaction(async (tx) => {
+		const row = await lockInstance(tx, payload.instance_id);
 		if (!row) return;
 		if (payload.expected_seq !== undefined && row.seq !== payload.expected_seq) {
 			clog.debug?.(
@@ -487,7 +489,7 @@ export async function failAdvanceJob(
 		) {
 			return;
 		}
-		await failInstance(client, row, reason, { job_uid: jobUid ?? null });
+		await failInstance(tx, row, reason, { job_uid: jobUid ?? null });
 	});
 }
 
@@ -511,7 +513,7 @@ export async function failAdvanceJob(
  * fails after the advance has been enqueued.
  */
 export async function runEffect(
-	pool: pg.Pool,
+	db: Driver,
 	registry: WorkflowRegistry,
 	enqueuer: JobEnqueuer,
 	payload: EffectJobPayload,
@@ -521,30 +523,17 @@ export async function runEffect(
 	const tenant_id = payloadTenantId(payload);
 	const handler = registry.requireHandler(handlerName);
 
-	const client = await pool.connect();
-	let row: WorkflowInstanceRow | null;
-	try {
-		const r = await client.query<WorkflowInstanceRow>(
-			`SELECT id, tenant_id, definition_id, definition_version, cursor,
-			        previous_cursor, context, execution_state, wake_at,
-			        correlation_token, seq, created_at, updated_at
-			   FROM __workflow_instances WHERE id = $1`,
-			[instance_id],
-		);
-		row = r.rows[0] ?? null;
-	} finally {
-		client.release();
-	}
-
+	const row = await findInstance(db, instance_id);
 	if (!row) {
 		throw new Error(`effect: instance ${instance_id} not found`);
 	}
 
 	if (payload.seq !== undefined && row.seq !== payload.seq) {
 		if (row.seq < payload.seq) {
-			// The dispatching advance has not committed yet — steve's job insert
-			// is autocommit on its own connection, so the job can be claimed
-			// before the transaction that enqueued it lands. Throw to retry.
+			// The dispatching advance has not committed yet: a queue on a database
+			// connection of its own inserts the job outside that transaction, so
+			// the job can be claimed before it lands. Throw to retry. (A queue
+			// that shares the workflow's driver inserts it inside: no such window.)
 			throw new Error(
 				`effect: instance ${instance_id} not yet at seq ${payload.seq} (row.seq=${row.seq})`,
 			);
@@ -568,7 +557,7 @@ export async function runEffect(
 		signal,
 	});
 
-	await enqueuer.enqueueAdvance(pool, {
+	await enqueuer.enqueueAdvance({
 		tenant_id,
 		instance_id,
 		kind: "effect",
@@ -590,12 +579,12 @@ export async function runEffect(
  * already left, in which case a dead job must not kill a healthy instance.
  */
 export async function failEffectJob(
-	pool: pg.Pool,
+	db: Driver,
 	payload: EffectJobPayload,
 	reason: string,
 ): Promise<void> {
-	await withTransaction(pool, async (client) => {
-		const row = await lockInstance(client, payload.instance_id);
+	await db.transaction(async (tx) => {
+		const row = await lockInstance(tx, payload.instance_id);
 		if (!row) return;
 		if (payload.seq !== undefined && row.seq !== payload.seq) {
 			clog.debug?.(
@@ -611,14 +600,14 @@ export async function failEffectJob(
 			return;
 		}
 		await updateInstance(
-			client,
+			tx,
 			row.id,
 			{
 				execution_state: EXECUTION_STATE.FAILED,
 			},
 			{ bumpSeq: true },
 		);
-		await appendHistory(client, {
+		await appendHistory(tx, {
 			tenant_id: row.tenant_id,
 			instance_id: row.id,
 			event_type: HISTORY_EVENT.EFFECT_FAILED,

@@ -23,6 +23,16 @@ export function createPg(overrides: pg.PoolConfig = {}): pg.Pool {
 	return new pg.Pool({ ...env, ...overrides });
 }
 
+/** One connected `pg.Client` on the test database. The caller ends it. */
+export async function createPgClient(): Promise<pg.Client> {
+	if (!pgConfigured()) {
+		throw new Error("PG test env not configured (see createPg)");
+	}
+	const client = new pg.Client(env);
+	await client.connect();
+	return client;
+}
+
 /**
  * Drops all framework + dependency tables we touch so each test starts clean.
  * Safe to call repeatedly; nothing happens if tables don't exist.

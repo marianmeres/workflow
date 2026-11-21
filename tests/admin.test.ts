@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Cron } from "@marianmeres/cron";
+import { toPgDriver } from "@marianmeres/sqlkit/pg";
 import { Jobs } from "@marianmeres/steve";
 import type pg from "pg";
 import { type JobEnqueuer, runAdvance, runEffect } from "../src/driver.ts";
@@ -27,11 +28,11 @@ function recordingEnqueuer() {
 	const advances: AdvanceJobPayload[] = [];
 	const effects: EffectJobPayload[] = [];
 	const enqueuer: JobEnqueuer = {
-		enqueueAdvance: (_c, payload) => {
+		enqueueAdvance: (payload) => {
 			advances.push(payload);
 			return Promise.resolve();
 		},
-		enqueueEffect: (_c, _handler, payload) => {
+		enqueueEffect: (_handler, payload) => {
 			effects.push(payload);
 			return Promise.resolve();
 		},
@@ -187,7 +188,7 @@ test("cancel: a queued effect job skips its handler instead of running it", {
 		// when the cancel lands.
 		const inst = await seedInstance(pool, "cancel-effect");
 		const { advances, effects, enqueuer } = recordingEnqueuer();
-		await runAdvance(pool, reg, enqueuer, {
+		await runAdvance(toPgDriver(pool), reg, enqueuer, {
 			tenant_id: "cancel-effect",
 			instance_id: inst.id,
 			kind: "start",
@@ -197,9 +198,12 @@ test("cancel: a queued effect job skips its handler instead of running it", {
 
 		assert.deepStrictEqual(await workflow.cancel(inst.id), true);
 
-		assert.deepStrictEqual(await runEffect(pool, reg, enqueuer, effects[0]), {
-			skipped: "stale",
-		});
+		assert.deepStrictEqual(
+			await runEffect(toPgDriver(pool), reg, enqueuer, effects[0]),
+			{
+				skipped: "stale",
+			},
+		);
 		assert.deepStrictEqual(calls, 0);
 		assert.deepStrictEqual(advances.length, 0);
 		assert.deepStrictEqual(
@@ -285,7 +289,7 @@ test("retry: refuses states it does not own; `force` covers running", {
 		assert.deepStrictEqual(await workflow.retry(inst.id, { force: true }), false);
 
 		const { effects, enqueuer } = recordingEnqueuer();
-		await runAdvance(pool, reg, enqueuer, {
+		await runAdvance(toPgDriver(pool), reg, enqueuer, {
 			tenant_id: "retry-guard",
 			instance_id: inst.id,
 			kind: "start",
@@ -316,9 +320,12 @@ test("retry: refuses states it does not own; `force` covers running", {
 		assert.deepStrictEqual(row?.data.from_state, EXECUTION_STATE.RUNNING);
 
 		// ...which is exactly what makes the orphaned effect job harmless.
-		assert.deepStrictEqual(await runEffect(pool, reg, enqueuer, effects[0]), {
-			skipped: "stale",
-		});
+		assert.deepStrictEqual(
+			await runEffect(toPgDriver(pool), reg, enqueuer, effects[0]),
+			{
+				skipped: "stale",
+			},
+		);
 	} finally {
 		await jobs.stop();
 		await other.jobs.stop();

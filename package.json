@@ -6,6 +6,9 @@
   "author": "Marian Meres",
   "type": "module",
   "packageManager": "pnpm@12.18.0",
+  "engines": {
+    "node": "^24.20.0 || >=26.6.0"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -56,8 +59,6 @@
     "format": "biome check --write .",
     "test": "node --test --test-concurrency=1 --env-file-if-exists=.env \"tests/**/*.test.ts\"",
     "test:watch": "node --test --test-concurrency=1 --watch --env-file-if-exists=.env \"tests/**/*.test.ts\"",
-    "test:deno": "deno test -A --no-check --no-lock --config jsr.json --env-file=.env tests/",
-    "jsr:check": "deno publish --dry-run --allow-dirty --set-version \"$npm_package_version\"",
     "ci": "pnpm run typecheck && pnpm run lint && pnpm test",
     "prepublishOnly": "pnpm run ci && pnpm run build",
     "example": "node --env-file-if-exists=.env example/server.ts",
@@ -66,19 +67,16 @@
     "example:build": "pnpm run example:version && bundle --root example/src --entry main.ts --outdir example/dist --strict --minify",
     "example:dev": "pnpm run example:version && bundle --root example/src --entry main.ts --outdir example/dist --watch --watch-dir example/src",
     "release": "npx --yes @marianmeres/release@^2.3.0 --before-bump \"pnpm run ci\" --before-commit \"pnpm run example:build\"",
-    "publish:jsr": "pnpm run test:deno && deno publish --set-version \"$npm_package_version\"",
-    "publish:all": "pnpm publish && pnpm run publish:jsr",
-    "rp": "npm whoami >/dev/null && pnpm run release -y --before-push \"pnpm run publish:all\"",
-    "rpm": "npm whoami >/dev/null && pnpm run release minor -y --before-push \"pnpm run publish:all\""
+    "rp": "npm whoami >/dev/null && pnpm run release -y --before-push \"pnpm publish\"",
+    "rpm": "npm whoami >/dev/null && pnpm run release minor -y --before-push \"pnpm publish\""
   },
   "dependencies": {
-    "@marianmeres/clog": "^3.23.0",
-    "@marianmeres/cron": "^3.3.0",
+    "@marianmeres/clog": "^3.23.1",
+    "@marianmeres/cron": "^4.0.1",
     "@marianmeres/fsm": "^3.1.0",
-    "@marianmeres/migrate": "^1.3.1",
-    "@marianmeres/steve": "^3.1.0",
-    "@types/pg": "^8.23.1",
-    "pg": "^8.23.1"
+    "@marianmeres/migrate": "^2.0.0",
+    "@marianmeres/sqlkit": "^0.3.2",
+    "@marianmeres/steve": "^4.3.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",
@@ -87,6 +85,8 @@
     "@marianmeres/design-tokens": "^1.20.0",
     "@marianmeres/vanilla": "^1.10.0",
     "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
     "typescript": "^7.0.2"
   }
 }

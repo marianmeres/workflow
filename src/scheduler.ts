@@ -28,9 +28,10 @@ export interface WorkflowSchedulerOptions {
 	tickName?: string;
 	/**
 	 * Age in seconds at which a `pending` instance is assumed stranded and
-	 * re-poked with a fresh `start` advance. Covers the window between
-	 * `create()`'s commit and steve's job insert, which happens on its own
-	 * connection and can be lost to a crash. Default: 300. `0` disables the scan.
+	 * re-poked with a fresh `start` advance. Covers a `start` advance that was
+	 * lost: `retry()` enqueues after its commit, so a crash in between leaves the
+	 * row with no job, and a job claimed by a `Jobs` that has no handler for it is
+	 * consumed without effect. Default: 300. `0` disables the scan.
 	 */
 	stalePendingSec?: number;
 }
@@ -149,7 +150,7 @@ export class WorkflowScheduler {
 		row: InstancePoke,
 		what: Pick<AdvanceJobPayload, "kind" | "outcome">,
 	): Promise<void> {
-		return this.#workflow.enqueueAdvance(this.#workflow.db, {
+		return this.#workflow.enqueueAdvance({
 			tenant_id: this.tenantId,
 			instance_id: row.id,
 			expected_seq: row.seq,

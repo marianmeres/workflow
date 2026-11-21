@@ -4,11 +4,14 @@
  * Durable workflow / orchestration framework for long-lived state machines.
  * Built on PostgreSQL. Instances persist across process restarts, sleep for
  * days waiting for a signal or a timer, and resume from disk via
- * {@link https://jsr.io/@marianmeres/fsm | @marianmeres/fsm}'s `fromSnapshot`.
- * Effects run as {@link https://jsr.io/@marianmeres/steve | @marianmeres/steve}
+ * {@link https://www.npmjs.com/package/@marianmeres/fsm | @marianmeres/fsm}'s `fromSnapshot`.
+ * Effects run as {@link https://www.npmjs.com/package/@marianmeres/steve | @marianmeres/steve}
  * jobs (transactional outbox). The scheduler and inbox correlator are driven
- * by {@link https://jsr.io/@marianmeres/cron | @marianmeres/cron}. Schema is
- * managed by {@link https://jsr.io/@marianmeres/migrate | @marianmeres/migrate}.
+ * by {@link https://www.npmjs.com/package/@marianmeres/cron | @marianmeres/cron}.
+ * Every statement runs through
+ * {@link https://www.npmjs.com/package/@marianmeres/sqlkit | @marianmeres/sqlkit},
+ * which also runs the schema migrations
+ * ({@link https://www.npmjs.com/package/@marianmeres/migrate | @marianmeres/migrate}).
  *
  * Ships no domain code — userland brings the definitions, handlers, and
  * matchers. The framework provides the dispatch core and the durability story.
@@ -20,6 +23,9 @@
  * import { Cron } from "@marianmeres/cron";
  * import { createMigrate, Workflow } from "@marianmeres/workflow";
  *
+ * // `db` is a pg.Pool, a connected pg.Client, or a sqlkit Driver. Give the
+ * // same one to Jobs and Workflow: they then share transactions, so a job is
+ * // enqueued in the same transaction as the instance write it belongs to.
  * const pool = new pg.Pool({ /* ... *\/ });
  * await createMigrate(pool).up("latest");
  *

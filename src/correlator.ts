@@ -1,11 +1,10 @@
 import type { Cron } from "@marianmeres/cron";
-import type pg from "pg";
+import type { Driver } from "@marianmeres/sqlkit";
 import { SIGNAL_MATCHED_EVENT } from "./driver.ts";
 import { clog } from "./log.ts";
 import { appendHistory } from "./persistence/history.ts";
 import { claimUnprocessed, markProcessed } from "./persistence/inbox.ts";
 import { findByCorrelation, findTerminalByCorrelation } from "./persistence/instances.ts";
-import { withTransaction } from "./persistence/tx.ts";
 import {
 	type AdvanceJobPayload,
 	EXECUTION_STATE,
@@ -122,30 +121,26 @@ export class WorkflowInboxCorrelator {
 	async #tick(): Promise<number> {
 		const pokes: AdvanceJobPayload[] = [];
 
-		const resolved = await withTransaction(this.#workflow.db, async (client) => {
-			const rows = await claimUnprocessed(
-				client,
-				this.tenantId,
-				this.#tickBatchSize,
-			);
+		const resolved = await this.#workflow.db.transaction(async (tx) => {
+			const rows = await claimUnprocessed(tx, this.tenantId, this.#tickBatchSize);
 			// One poke per instance per tick: a second signal for the same
 			// instance would be fenced out by the first anyway, and deferring it
 			// keeps it for the instance's next wait point.
 			const poked = new Set<string>();
 			let n = 0;
 			for (const row of rows) {
-				if (await this.#processOne(client, row, poked, pokes)) n++;
+				if (await this.#processOne(tx, row, poked, pokes)) n++;
 			}
 			return n;
 		});
 
-		// Deliberately after the commit: the advance blocks on the inbox row's
-		// lock, which this tick holds until then, and steve's insert needs a pool
-		// connection of its own — enqueuing under the claim risks starving the
-		// pool. Nothing is lost if the process dies here; the row is still
-		// unprocessed, so the next tick pokes again.
+		// Deliberately after the commit, so outside the tick's transaction: the
+		// advance blocks on the inbox row's lock, which this tick holds until then,
+		// and a `Jobs` on a connection of its own would need a second connection
+		// while the claim holds the first. Nothing is lost if the process dies
+		// here; the row is still unprocessed, so the next tick pokes again.
 		for (const payload of pokes) {
-			await this.#workflow.enqueueAdvance(this.#workflow.db, payload);
+			await this.#workflow.enqueueAdvance(payload);
 		}
 
 		if (resolved > 0) clog.debug?.(`correlator: resolved ${resolved} signals`);
@@ -163,13 +158,13 @@ export class WorkflowInboxCorrelator {
 	 * resolved by appending to `pokes` — the tick enqueues those after it commits.
 	 */
 	async #processOne(
-		client: pg.PoolClient,
+		tx: Driver,
 		row: InboxRow,
 		poked: Set<string>,
 		pokes: AdvanceJobPayload[],
 	): Promise<boolean> {
 		const instance = await findByCorrelation(
-			client,
+			tx,
 			this.tenantId,
 			row.correlation_token,
 		);
@@ -182,12 +177,12 @@ export class WorkflowInboxCorrelator {
 				`correlator: no live instance for token "${row.correlation_token}" (inbox row ${row.id})`,
 			);
 			const terminal = await findTerminalByCorrelation(
-				client,
+				tx,
 				this.tenantId,
 				row.correlation_token,
 			);
 			if (terminal) {
-				await appendHistory(client, {
+				await appendHistory(tx, {
 					tenant_id: this.tenantId,
 					instance_id: terminal.id,
 					event_type: HISTORY_EVENT.SIGNAL_REJECTED,
@@ -199,7 +194,7 @@ export class WorkflowInboxCorrelator {
 					},
 				});
 			}
-			await markProcessed(client, row.id);
+			await markProcessed(tx, row.id);
 			return true;
 		}
 
@@ -231,12 +226,20 @@ export class WorkflowInboxCorrelator {
 			let matched: boolean;
 			try {
 				const matcherFn = this.#workflow.registry.requireMatcher(meta.matcher);
-				matched = await matcherFn({
-					instanceId: instance.id,
-					tenantId: this.tenantId,
-					context: instance.context,
-					signal: row,
-				});
+				// The matcher is userland code running inside this tick's
+				// transaction: a statement it issues through a driver it shares
+				// with the workflow is part of that transaction, and on Postgres
+				// one failed statement aborts all of it. The savepoint confines
+				// that to the matcher — its failure is undone alone, and the rows
+				// this tick already resolved stay resolved.
+				matched = await tx.savepoint(async () =>
+					matcherFn({
+						instanceId: instance.id,
+						tenantId: this.tenantId,
+						context: instance.context,
+						signal: row,
+					}),
+				);
 			} catch (e) {
 				// Deferring keeps a transient failure (a lookup, an HTTP call) from
 				// consuming the signal for good. A deterministic throw retries every
@@ -245,14 +248,14 @@ export class WorkflowInboxCorrelator {
 				return this.#defer(row, "matcher threw");
 			}
 			if (!matched) {
-				await appendHistory(client, {
+				await appendHistory(tx, {
 					tenant_id: this.tenantId,
 					instance_id: instance.id,
 					event_type: HISTORY_EVENT.SIGNAL_REJECTED,
 					from_node: instance.cursor,
 					data: { source: row.source, inbox_id: row.id },
 				});
-				await markProcessed(client, row.id);
+				await markProcessed(tx, row.id);
 				return true;
 			}
 		}

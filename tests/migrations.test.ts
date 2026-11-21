@@ -209,6 +209,48 @@ test("migration 1.2.0: adds the seq fence + stale-pending index, reversible via 
 	}
 });
 
+test("upgrade path: a version table an earlier release created is continued as it is", {
+	skip: !pgConfigured(),
+}, async () => {
+	const pool = createPg();
+	try {
+		await resetSchema(pool);
+
+		// A 2.0.x deployment: the schema at 1.1.0, and the version table as that
+		// release created it itself — a `serial` id, where the table created today
+		// has an identity column. Nothing rewrites it on upgrade.
+		await createMigrate(pool).up("1.1.0");
+		await pool.query(`DROP TABLE __workflow_migrations`);
+		await pool.query(
+			`CREATE TABLE __workflow_migrations (
+				id          serial      PRIMARY KEY,
+				version     text        NULL,
+				created_at  timestamptz NOT NULL DEFAULT now()
+			)`,
+		);
+		await pool.query(
+			`INSERT INTO __workflow_migrations (version) VALUES ('1.0.0'), ('1.1.0')`,
+		);
+
+		const migrate = createMigrate(pool);
+		assert.deepStrictEqual(await migrate.getActiveVersion(), "1.1.0");
+		assert.deepStrictEqual(await migrate.up("latest"), 1);
+		assert.ok((await columns(pool, "__workflow_instances")).includes("seq"));
+
+		const { rows } = await pool.query<{ version: string }>(
+			`SELECT version FROM __workflow_migrations ORDER BY id`,
+		);
+		assert.deepStrictEqual(
+			rows.map((r) => r.version),
+			["1.0.0", "1.1.0", "1.2.0"],
+		);
+		// Up to date: a second run finds nothing to do.
+		assert.deepStrictEqual(await createMigrate(pool).up("latest"), 0);
+	} finally {
+		await pool.end();
+	}
+});
+
 test("upgrade path: an in-flight job with a legacy project_id payload still advances", {
 	skip: !pgConfigured(),
 }, async () => {

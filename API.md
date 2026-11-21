@@ -10,10 +10,11 @@ Full public API for [`@marianmeres/workflow`](./README.md).
   - [WorkflowInboxCorrelator](#workflowinboxcorrelator)
   - [WorkflowRegistry](#workflowregistry)
 - [Functions](#functions)
-  - [createMigrate](#creatempool)
+  - [createMigrate](#createmigratedb-options)
   - [validateDefinition](#validatedefinitiondef-available)
   - [defKey](#defkeyid-version)
   - [effectJobType](#effectjobtypename)
+  - [getHistory](#gethistorydb-instanceid-limit)
 - [Types](#types)
   - [WorkflowDefinition](#workflowdefinition)
   - [WorkflowFSMConfig](#workflowfsmconfig--workflowstateconfig)
@@ -49,7 +50,7 @@ new Workflow(options: WorkflowOptions)
 
 | Field                        | Type                      | Default      | Description                                                                                                                                                  |
 | ---------------------------- | ------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `db`                         | `pg.Pool`                 | required     | PostgreSQL pool. Used for direct SQL (persistence helpers, transactions).                                                                                    |
+| `db`                         | `PgDb`                    | required     | A `pg.Pool`, a connected `pg.Client`, or a sqlkit `Driver` of the `pg` dialect. Give `jobs` the same one. See [The `db` option](#the-db-option).             |
 | `jobs`                       | `Jobs`                    | required     | Externally-owned `steve.Jobs` instance. Workflow registers its handlers on it via `setHandler`. The consumer runs `jobs.start()` / `jobs.stop()`.            |
 | `tenantId`                   | `string`                  | `"_default"` | Multi-tenant scope.                                                                                                                                          |
 | `definitions`                | `WorkflowDefinition[]`    | required     | Definitions to register. Validated on construction.                                                                                                          |
@@ -61,6 +62,14 @@ new Workflow(options: WorkflowOptions)
 | `redispatchLimit`            | `number`                  | `3`          | How many times one job payload may be dispatched, counting the original, before an expiry fails the instance.                                                |
 
 Throws on construction if any definition references a handler/matcher not present in the maps, or if any other structural problem is found (unknown transition target, missing terminal state, etc.). See [`validateDefinition`](#validatedefinitiondef-available).
+
+##### The `db` option
+
+`PgDb` is sqlkit's type for "a `pg.Pool`, a connected `pg.Client`, or a `Driver` of the `pg` dialect" (`@marianmeres/sqlkit/pg`). A pool or a client is turned into sqlkit's driver for it with `toPgDriver`, which keeps one driver per pool and per client; a `Driver` is taken as it is. Anything else is a `TypeError` from the constructor. The workflow never closes it.
+
+The driver carries transactions in the calling context, so a `Jobs` given the same pool, client or driver shares the workflow's transactions: a job enqueued while one is open is part of it. `create()` then writes the instance and its first advance together, and an advance writes the row and the effect job it dispatches together. A `Jobs` with a database connection of its own inserts outside those transactions, and the `seq` fence covers the difference. The same holds one level up: `create()`, `appendInbox()`, `cancel()` and `retry()` called inside your own `db.transaction()` on that driver are part of it.
+
+See [The database: a pool, a client or a driver](README.md#the-database-a-pool-a-client-or-a-driver) for what sharing a driver means in practice.
 
 **One `Workflow` per `Jobs`.** Steve's `setHandler` is last-writer-wins, so a second `Workflow` on the same `Jobs` would take over `workflow.advance` and fail the first one's instances with "Unknown workflow definition". Constructing it throws instead; call [`detach()`](#detach-void) on the incumbent first, or give the second one its own `Jobs`.
 
@@ -75,7 +84,7 @@ Note that jobs only ever reach `expired` if something reaps them: run the `Jobs`
 
 | Name       | Type               | Description                                        |
 | ---------- | ------------------ | -------------------------------------------------- |
-| `db`       | `pg.Pool`          | The provided pool.                                 |
+| `db`       | `Driver`           | The sqlkit driver for the provided `db`.           |
 | `jobs`     | `Jobs`             | The injected `Jobs` instance.                      |
 | `tenantId` | `string`           | Scope.                                             |
 | `registry` | `WorkflowRegistry` | Read-only access to definitions/handlers/matchers. |
@@ -129,9 +138,11 @@ Removes everything the constructor registered on the `Jobs` instance — the `wo
 
 It does not stop the queue and does not touch running instances: jobs already enqueued stay in the table and fall back to steve's noop handler until something re-attaches. A no-op when this instance is not the attached one (already detached, or superseded).
 
-##### `enqueueAdvance` / `enqueueEffect`
+##### `enqueueAdvance(payload)` / `enqueueEffect(handler, payload)`
 
 Internal `JobEnqueuer` interface methods used by the driver. Public so the scheduler and correlator can call them. You normally don't call these directly.
+
+Neither takes a database handle: where the job insert lands is decided by where the call is made. Inside a `db.transaction()` callback, on a `Jobs` that shares the workflow's driver, the job is part of that transaction; anywhere else it is a statement of its own.
 
 ---
 
@@ -277,9 +288,11 @@ Validates every definition against the registered handler/matcher names. Throws 
 
 ## Functions
 
-### `createMigrate(pool, options?)`
+### `createMigrate(db, options?)`
 
 Builds a `@marianmeres/migrate` instance pre-loaded with the package's schema versions. The caller drives it (`.up('latest')`, `.down(...)`, `.status()`, etc.).
+
+It is sqlkit's migrate wiring over `db`: a run holds an advisory lock, so two processes booting at once wait for each other, and each version is applied in a transaction of its own, together with its version mark.
 
 ```typescript
 import { createMigrate } from "@marianmeres/workflow";
@@ -287,10 +300,10 @@ import { createMigrate } from "@marianmeres/workflow";
 
 **Parameters:**
 
-- `pool` (`pg.Pool`) — required
+- `db` (`PgDb`) — required: a `pg.Pool`, a connected `pg.Client`, or a sqlkit `Driver` of the `pg` dialect. Anything else is a `TypeError`. Never closed here.
 - `options.logger` (`(...args: unknown[]) => void`, optional) — passed through to `Migrate`
 
-**Returns:** `Migrate` — see [`@marianmeres/migrate`](https://jsr.io/@marianmeres/migrate)
+**Returns:** `Migrate<MigrateContext>` — see [`@marianmeres/migrate`](https://www.npmjs.com/package/@marianmeres/migrate). Workers receive `{ db }`, the driver.
 
 **Example:**
 
@@ -299,7 +312,7 @@ const migrate = createMigrate(pool);
 await migrate.up("latest");
 ```
 
-Active version is stored in `__workflow_migrations`. `1.0.0` creates `__workflow_instances`, `__workflow_inbox`, `__workflow_history` and their indexes; `1.1.0` renames `project_id` → `tenant_id`; `1.2.0` adds the `seq` fencing column and the partial index behind the scheduler's stale-`pending` scan. Upgrading an existing 2.0.x database needs `up("latest")` once — until then instances have `seq = 0` and every write bumps it from there.
+Active version is stored in `__workflow_migrations`. `1.0.0` creates `__workflow_instances`, `__workflow_inbox`, `__workflow_history` and their indexes; `1.1.0` renames `project_id` → `tenant_id`; `1.2.0` adds the `seq` fencing column and the partial index behind the scheduler's stale-`pending` scan. Upgrading an existing 2.0.x database needs `up("latest")` once — until then instances have `seq = 0` and every write bumps it from there. A `__workflow_migrations` table created by an earlier release is read and continued as it is.
 
 ---
 
@@ -346,13 +359,13 @@ Builds the steve job-type string for an effect handler.
 
 ---
 
-### `getHistory(exec, instanceId, limit?)`
+### `getHistory(db, instanceId, limit?)`
 
 Reads the append-only history rows for an instance in chronological order. Useful for `/admin/workflows`-style observability views.
 
 **Parameters:**
 
-- `exec` (`pg.Pool | pg.PoolClient | pg.Client`)
+- `db` (`PgDb`) — a `pg.Pool`, a connected `pg.Client`, or a sqlkit `Driver` of the `pg` dialect. Called inside a `db.transaction()` callback of the same driver, the read is part of that transaction.
 - `instanceId` (`string`)
 - `limit` (`number`, optional) — Default: `200`
 
@@ -644,6 +657,7 @@ const HISTORY_EVENT = {
 - [README.md](./README.md) — overview, install, end-to-end example
 - [AGENTS.md](./AGENTS.md) — architectural deep-dive for coding agents
 - [`@marianmeres/fsm`](https://jsr.io/@marianmeres/fsm) — the underlying state-graph library
-- [`@marianmeres/steve`](https://jsr.io/@marianmeres/steve) — the underlying job queue
-- [`@marianmeres/cron`](https://jsr.io/@marianmeres/cron) — the underlying cron scheduler
-- [`@marianmeres/migrate`](https://jsr.io/@marianmeres/migrate) — the underlying migration runner
+- [`@marianmeres/steve`](https://www.npmjs.com/package/@marianmeres/steve) — the underlying job queue
+- [`@marianmeres/cron`](https://www.npmjs.com/package/@marianmeres/cron) — the underlying cron scheduler
+- [`@marianmeres/sqlkit`](https://www.npmjs.com/package/@marianmeres/sqlkit) — the SQL driver layer: fragments, transactions, typed errors
+- [`@marianmeres/migrate`](https://www.npmjs.com/package/@marianmeres/migrate) — the underlying migration runner

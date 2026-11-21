@@ -1,8 +1,4 @@
-import type pg from "pg";
-
-interface Ctx {
-	pool: pg.Pool;
-}
+import type { MigrateContext } from "@marianmeres/sqlkit/migrate";
 
 /**
  * Builds an idempotent `RENAME COLUMN` guarded on the source column existing
@@ -45,23 +41,11 @@ const SQL_DOWN = TABLES.map((t) => renameColumn(t, "tenant_id", "project_id")).j
  * The rename is in place: existing data is preserved. Idempotent — safe to run
  * against a schema that already uses `tenant_id`.
  */
-export async function up(ctx?: Record<string, unknown>): Promise<void> {
-	const { pool } = ctx as unknown as Ctx;
-	const client = await pool.connect();
-	try {
-		await client.query(SQL_UP);
-	} finally {
-		client.release();
-	}
+export async function up({ db }: MigrateContext): Promise<void> {
+	await db.exec(SQL_UP);
 }
 
 /** Reverse migration — renames `tenant_id` back to `project_id`. Non-destructive. */
-export async function down(ctx?: Record<string, unknown>): Promise<void> {
-	const { pool } = ctx as unknown as Ctx;
-	const client = await pool.connect();
-	try {
-		await client.query(SQL_DOWN);
-	} finally {
-		client.release();
-	}
+export async function down({ db }: MigrateContext): Promise<void> {
+	await db.exec(SQL_DOWN);
 }

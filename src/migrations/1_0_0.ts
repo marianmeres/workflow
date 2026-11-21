@@ -1,8 +1,4 @@
-import type pg from "pg";
-
-interface Ctx {
-	pool: pg.Pool;
-}
+import type { MigrateContext } from "@marianmeres/sqlkit/migrate";
 
 const SQL_UP = `
 -- __workflow_instances: live state of a single running occurrence of a definition
@@ -68,26 +64,14 @@ DROP TABLE IF EXISTS __workflow_instances;
 
 /**
  * Forward migration for schema version 1.0.0 — creates the three framework
- * tables and their indexes. Expects `ctx.pool` to be a `pg.Pool` (the shape
- * created by {@link createMigrate}).
+ * tables and their indexes. Runs on the driver {@link createMigrate} hands every
+ * worker, inside the step's transaction.
  */
-export async function up(ctx?: Record<string, unknown>): Promise<void> {
-	const { pool } = ctx as unknown as Ctx;
-	const client = await pool.connect();
-	try {
-		await client.query(SQL_UP);
-	} finally {
-		client.release();
-	}
+export async function up({ db }: MigrateContext): Promise<void> {
+	await db.exec(SQL_UP);
 }
 
 /** Reverse migration — drops the three framework tables. Destructive. */
-export async function down(ctx?: Record<string, unknown>): Promise<void> {
-	const { pool } = ctx as unknown as Ctx;
-	const client = await pool.connect();
-	try {
-		await client.query(SQL_DOWN);
-	} finally {
-		client.release();
-	}
+export async function down({ db }: MigrateContext): Promise<void> {
+	await db.exec(SQL_DOWN);
 }

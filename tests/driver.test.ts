@@ -9,6 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { toPgDriver } from "@marianmeres/sqlkit/pg";
 import type pg from "pg";
 import { type JobEnqueuer, runAdvance } from "../src/driver.ts";
 import {
@@ -32,11 +33,11 @@ function recordingEnqueuer() {
 	const advances: AdvanceJobPayload[] = [];
 	const effects: EffectJobPayload[] = [];
 	const enqueuer: JobEnqueuer = {
-		enqueueAdvance: (_c, payload) => {
+		enqueueAdvance: (payload) => {
 			advances.push(payload);
 			return Promise.resolve();
 		},
-		enqueueEffect: (_c, _handler, payload) => {
+		enqueueEffect: (_handler, payload) => {
 			effects.push(payload);
 			return Promise.resolve();
 		},
@@ -111,7 +112,7 @@ test("pure: ENTER routes by guard, left and right, in one advance each", {
 			});
 			const { effects, enqueuer } = recordingEnqueuer();
 
-			await runAdvance(pool, reg, enqueuer, {
+			await runAdvance(toPgDriver(pool), reg, enqueuer, {
 				tenant_id: "pure-routing",
 				instance_id: inst.id,
 				kind: "start",
@@ -142,7 +143,7 @@ test("pure: two hops then an effect dispatch, all within one advance", {
 		});
 		const { advances, effects, enqueuer } = recordingEnqueuer();
 
-		await runAdvance(pool, registry(), enqueuer, {
+		await runAdvance(toPgDriver(pool), registry(), enqueuer, {
 			tenant_id: "pure-hops",
 			instance_id: inst.id,
 			kind: "start",
@@ -181,7 +182,7 @@ test("pure: a self-cycling node is stopped by the hop guard, not looped forever"
 		const inst = await seedInstance(pool, "pure-cycle", { cursor: "spin" });
 		const { effects, enqueuer } = recordingEnqueuer();
 
-		await runAdvance(pool, registry(), enqueuer, {
+		await runAdvance(toPgDriver(pool), registry(), enqueuer, {
 			tenant_id: "pure-cycle",
 			instance_id: inst.id,
 			kind: "start",
@@ -220,7 +221,7 @@ test("rejection: an outcome the node does not accept fails the instance", {
 		const { effects, enqueuer } = recordingEnqueuer();
 
 		// `do_left` accepts OK and nothing else.
-		await runAdvance(pool, registry(), enqueuer, {
+		await runAdvance(toPgDriver(pool), registry(), enqueuer, {
 			tenant_id: "reject",
 			instance_id: inst.id,
 			kind: "effect",
@@ -255,7 +256,7 @@ test("unknown definition: an unregistered version fails the instance", {
 		});
 		const { effects, enqueuer } = recordingEnqueuer();
 
-		await runAdvance(pool, registry(), enqueuer, {
+		await runAdvance(toPgDriver(pool), registry(), enqueuer, {
 			tenant_id: "unknown-def",
 			instance_id: inst.id,
 			kind: "start",

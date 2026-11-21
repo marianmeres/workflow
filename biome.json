@@ -46,7 +46,7 @@
 	},
 	"overrides": [
 		{
-			"includes": ["**/package.json", "**/jsr.json"],
+			"includes": ["**/package.json"],
 			"json": {
 				"formatter": {
 					"indentStyle": "space",

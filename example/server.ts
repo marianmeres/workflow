@@ -8,7 +8,8 @@
  *
  * The wiring below is the wiring from the README, verbatim in shape:
  *
- *   pool → createMigrate(pool).up("latest")
+ *   pool → one sqlkit driver over it, handed to everything below
+ *        → createMigrate(db).up("latest")
  *        → Jobs (yours) + Cron (yours)
  *        → Workflow attaches its handlers to the Jobs
  *        → WorkflowScheduler + WorkflowInboxCorrelator attach their ticks to the Cron
@@ -45,6 +46,8 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { Cron } from "@marianmeres/cron";
 import { serve } from "@marianmeres/demino/node";
+import { inList, sql } from "@marianmeres/sqlkit";
+import { createPgDriver } from "@marianmeres/sqlkit/pg";
 import { Jobs } from "@marianmeres/steve";
 import pg from "pg";
 import {
@@ -106,14 +109,23 @@ const MIME: Record<string, string> = {
 
 /* ---- the runtime ----------------------------------------------------------- */
 
-const db = new pg.Pool({
-	host: process.env.EXAMPLE_PG_HOST ?? "localhost",
-	database: process.env.EXAMPLE_PG_DATABASE ?? "example_workflow",
-	user: process.env.EXAMPLE_PG_USER || undefined,
-	password: process.env.EXAMPLE_PG_PASSWORD || undefined,
-	port: Number(process.env.EXAMPLE_PG_PORT ?? 5432),
-	max: 10,
-});
+/**
+ * One pool, one sqlkit driver over it, and that driver is what everything takes: the
+ * migrations, the queue, the cron and the workflow. Sharing it is what makes the job
+ * insert part of the workflow's own transaction — an instance and the job that moves it
+ * are written together or not at all. (Handing each of them the raw pool gives the same
+ * driver, since sqlkit keeps one per pool; building it here just says so.)
+ */
+const db = createPgDriver(
+	new pg.Pool({
+		host: process.env.EXAMPLE_PG_HOST ?? "localhost",
+		database: process.env.EXAMPLE_PG_DATABASE ?? "example_workflow",
+		user: process.env.EXAMPLE_PG_USER || undefined,
+		password: process.env.EXAMPLE_PG_PASSWORD || undefined,
+		port: Number(process.env.EXAMPLE_PG_PORT ?? 5432),
+		max: 10,
+	}),
+);
 
 // The three tables. Idempotent, so it runs on every boot.
 await createMigrate(db).up("latest");
@@ -231,31 +243,29 @@ setInterval(() => {
  * surface is a different job, and this is what one looks like at its smallest.
  */
 async function listInstances(): Promise<WorkflowInstanceRow[]> {
-	const r = await db.query<WorkflowInstanceRow>(
-		`SELECT id, tenant_id, definition_id, definition_version, cursor,
-		        previous_cursor, context, execution_state, wake_at,
-		        correlation_token, seq, created_at, updated_at
-		   FROM __workflow_instances
-		  WHERE tenant_id = $1
-		  ORDER BY created_at DESC
-		  LIMIT $2`,
-		[TENANT_ID, CAPS.instances],
+	const { rows } = await db.query<WorkflowInstanceRow>(
+		sql`SELECT id, tenant_id, definition_id, definition_version, cursor,
+		           previous_cursor, context, execution_state, wake_at,
+		           correlation_token, seq, created_at, updated_at
+		      FROM __workflow_instances
+		     WHERE tenant_id = ${TENANT_ID}
+		     ORDER BY created_at DESC
+		     LIMIT ${CAPS.instances}`,
 	);
-	return r.rows;
+	return rows;
 }
 
 async function countLive(): Promise<number> {
-	const r = await db.query<{ n: string }>(
-		`SELECT count(*) AS n FROM __workflow_instances
-		  WHERE tenant_id = $1 AND execution_state IN ($2, $3, $4)`,
-		[
-			TENANT_ID,
-			EXECUTION_STATE.PENDING,
-			EXECUTION_STATE.RUNNING,
-			EXECUTION_STATE.WAITING,
-		],
+	const live = inList([
+		EXECUTION_STATE.PENDING,
+		EXECUTION_STATE.RUNNING,
+		EXECUTION_STATE.WAITING,
+	]);
+	const { rows } = await db.query<{ n: string }>(
+		sql`SELECT count(*) AS n FROM __workflow_instances
+		     WHERE tenant_id = ${TENANT_ID} AND execution_state IN ${live}`,
 	);
-	return Number(r.rows[0]?.n ?? 0);
+	return Number(rows[0]?.n ?? 0);
 }
 
 /**
@@ -267,15 +277,14 @@ async function countLive(): Promise<number> {
  * those apart is the whole lesson of "a signal that arrives early is early, not wrong".
  */
 async function listInbox(): Promise<InboxRow[]> {
-	const r = await db.query<InboxRow>(
-		`SELECT id, tenant_id, received_at, source, correlation_token, payload, processed_at
-		   FROM __workflow_inbox
-		  WHERE tenant_id = $1
-		  ORDER BY received_at DESC, id DESC
-		  LIMIT $2`,
-		[TENANT_ID, CAPS.inbox],
+	const { rows } = await db.query<InboxRow>(
+		sql`SELECT id, tenant_id, received_at, source, correlation_token, payload, processed_at
+		      FROM __workflow_inbox
+		     WHERE tenant_id = ${TENANT_ID}
+		     ORDER BY received_at DESC, id DESC
+		     LIMIT ${CAPS.inbox}`,
 	);
-	return r.rows;
+	return rows;
 }
 
 /** Row + history + inbox, plus the server's clock so the countdown is honest. */
@@ -622,7 +631,7 @@ const shutdown = async () => {
 	console.log("\nstopping — every live instance keeps its place in PG");
 	await cron.stop().catch(() => {});
 	await jobs.stop().catch(() => {});
-	await db.end().catch(() => {});
+	await db.close().catch(() => {});
 	process.exit(0);
 };
 

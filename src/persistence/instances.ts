@@ -1,4 +1,4 @@
-import type pg from "pg";
+import { type Driver, inList, insert, json, raw, sql, update } from "@marianmeres/sqlkit";
 import {
 	EXECUTION_STATE,
 	type ExecutionState,
@@ -6,13 +6,26 @@ import {
 	type WorkflowInstanceRow,
 } from "../types.ts";
 
-type Executor = pg.Pool | pg.PoolClient | pg.Client;
+const TABLE = "__workflow_instances";
 
-const SELECT_COLUMNS = `
-	id, tenant_id, definition_id, definition_version,
-	cursor, previous_cursor, context, execution_state,
-	wake_at, correlation_token, seq, created_at, updated_at
-`;
+/** Every column of a {@link WorkflowInstanceRow}, in the order a read returns them. */
+const COLUMNS = [
+	"id",
+	"tenant_id",
+	"definition_id",
+	"definition_version",
+	"cursor",
+	"previous_cursor",
+	"context",
+	"execution_state",
+	"wake_at",
+	"correlation_token",
+	"seq",
+	"created_at",
+	"updated_at",
+] as const;
+
+const SELECT_COLUMNS = raw(COLUMNS.join(", "));
 
 /**
  * Inserts a new workflow instance row in `execution_state='pending'` at the
@@ -20,7 +33,7 @@ const SELECT_COLUMNS = `
  * enqueuing the first `workflow.advance` job.
  */
 export async function createInstance(
-	exec: Executor,
+	db: Driver,
 	input: {
 		tenant_id: string;
 		definition_id: string;
@@ -30,46 +43,48 @@ export async function createInstance(
 		correlation_token?: string | null;
 	},
 ): Promise<WorkflowInstanceRow> {
-	const r = await exec.query<WorkflowInstanceRow>(
-		`INSERT INTO __workflow_instances
-			(tenant_id, definition_id, definition_version, cursor, context, execution_state, correlation_token)
-		 VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
-		 RETURNING ${SELECT_COLUMNS}`,
-		[
-			input.tenant_id,
-			input.definition_id,
-			input.definition_version,
-			input.cursor,
-			JSON.stringify(input.context),
-			EXECUTION_STATE.PENDING,
-			input.correlation_token ?? null,
-		],
+	const { rows } = await db.query<WorkflowInstanceRow>(
+		insert(
+			TABLE,
+			{
+				tenant_id: input.tenant_id,
+				definition_id: input.definition_id,
+				definition_version: input.definition_version,
+				cursor: input.cursor,
+				context: json(input.context),
+				execution_state: EXECUTION_STATE.PENDING,
+				correlation_token: input.correlation_token ?? null,
+			},
+			{ returning: COLUMNS },
+		),
 	);
-	return r.rows[0];
+	return rows[0];
 }
 
 /** Reads a workflow instance by id, or `null` if not found. No lock. */
 export async function findInstance(
-	exec: Executor,
+	db: Driver,
 	id: string,
 ): Promise<WorkflowInstanceRow | null> {
-	const r = await exec.query<WorkflowInstanceRow>(
-		`SELECT ${SELECT_COLUMNS} FROM __workflow_instances WHERE id = $1`,
-		[id],
+	const { rows } = await db.query<WorkflowInstanceRow>(
+		sql`SELECT ${SELECT_COLUMNS} FROM __workflow_instances WHERE id = ${id}`,
 	);
-	return r.rows[0] ?? null;
+	return rows[0] ?? null;
 }
 
-/** Loads with a row-level lock — caller MUST be inside a transaction. */
+/**
+ * Loads with a row-level lock, held until the transaction this is called in ends
+ * — call it inside a `db.transaction()` callback. Outside one the statement is its
+ * own transaction, and the lock is gone the moment it returns.
+ */
 export async function lockInstance(
-	client: pg.PoolClient | pg.Client,
+	db: Driver,
 	id: string,
 ): Promise<WorkflowInstanceRow | null> {
-	const r = await client.query<WorkflowInstanceRow>(
-		`SELECT ${SELECT_COLUMNS} FROM __workflow_instances WHERE id = $1 FOR UPDATE`,
-		[id],
+	const { rows } = await db.query<WorkflowInstanceRow>(
+		sql`SELECT ${SELECT_COLUMNS} FROM __workflow_instances WHERE id = ${id} FOR UPDATE`,
 	);
-	return r.rows[0] ?? null;
+	return rows[0] ?? null;
 }
 
 /**
@@ -81,7 +96,7 @@ export async function lockInstance(
  * recognizably stale.
  */
 export async function updateInstance(
-	exec: Executor,
+	db: Driver,
 	id: string,
 	patch: {
 		cursor?: string;
@@ -93,44 +108,25 @@ export async function updateInstance(
 	},
 	options: { bumpSeq?: boolean } = {},
 ): Promise<WorkflowInstanceRow> {
-	const sets: string[] = [];
-	const values: unknown[] = [];
-	let i = 1;
-
-	if (patch.cursor !== undefined) {
-		sets.push(`cursor = $${i++}`);
-		values.push(patch.cursor);
-	}
-	if (patch.previous_cursor !== undefined) {
-		sets.push(`previous_cursor = $${i++}`);
-		values.push(patch.previous_cursor);
-	}
-	if (patch.context !== undefined) {
-		sets.push(`context = $${i++}::jsonb`);
-		values.push(JSON.stringify(patch.context));
-	}
-	if (patch.execution_state !== undefined) {
-		sets.push(`execution_state = $${i++}`);
-		values.push(patch.execution_state);
-	}
-	if (patch.wake_at !== undefined) {
-		sets.push(`wake_at = $${i++}`);
-		values.push(patch.wake_at);
-	}
-	if (patch.correlation_token !== undefined) {
-		sets.push(`correlation_token = $${i++}`);
-		values.push(patch.correlation_token);
-	}
-	if (options.bumpSeq) sets.push(`seq = seq + 1`);
-	sets.push(`updated_at = now()`);
-	values.push(id);
-
-	const r = await exec.query<WorkflowInstanceRow>(
-		`UPDATE __workflow_instances SET ${sets.join(", ")} WHERE id = $${i}
-		 RETURNING ${SELECT_COLUMNS}`,
-		values,
+	// An `undefined` key is left out of the `SET` list; `null` is written as NULL.
+	const { rows } = await db.query<WorkflowInstanceRow>(
+		update(
+			TABLE,
+			{
+				cursor: patch.cursor,
+				previous_cursor: patch.previous_cursor,
+				context: patch.context === undefined ? undefined : json(patch.context),
+				execution_state: patch.execution_state,
+				wake_at: patch.wake_at,
+				correlation_token: patch.correlation_token,
+				seq: options.bumpSeq ? raw("seq + 1") : undefined,
+				updated_at: raw("now()"),
+			},
+			{ id },
+			{ returning: COLUMNS },
+		),
 	);
-	return r.rows[0];
+	return rows[0];
 }
 
 /** The minimum a scheduler poke needs: who to poke, and the fence to poke with. */
@@ -147,56 +143,57 @@ export interface InstancePoke {
  * duplicate into a no-op. Nothing is left stranded by a crash mid-tick.
  */
 export async function selectDueWakeUps(
-	exec: Executor,
+	db: Driver,
 	tenant_id: string,
 	limit: number = 100,
 ): Promise<InstancePoke[]> {
-	const r = await exec.query<InstancePoke>(
-		`SELECT id, seq FROM __workflow_instances
-		  WHERE tenant_id = $1
-		    AND execution_state = $2
-		    AND wake_at IS NOT NULL
-		    AND wake_at <= now()
-		  ORDER BY wake_at
-		  LIMIT $3`,
-		[tenant_id, EXECUTION_STATE.WAITING, limit],
+	const { rows } = await db.query<InstancePoke>(
+		sql`SELECT id, seq FROM __workflow_instances
+		     WHERE tenant_id = ${tenant_id}
+		       AND execution_state = ${EXECUTION_STATE.WAITING}
+		       AND wake_at IS NOT NULL
+		       AND wake_at <= now()
+		     ORDER BY wake_at
+		     LIMIT ${limit}`,
 	);
-	return r.rows;
+	return rows;
 }
 
 /**
- * Instances stuck in `pending` for longer than `older_than_sec` — the residue of
- * a crash between `create()`'s commit and steve's (separate-connection) job
- * insert, i.e. rows no job will ever pick up.
+ * Instances stuck in `pending` for longer than `older_than_sec`: rows with no
+ * `start` advance left to move them. `retry()` enqueues once its transaction
+ * has committed, so a crash in between leaves one; so does a `start` job that
+ * was consumed without effect — claimed by a `Jobs` with no handler for it, or,
+ * on a queue with a database connection of its own, out of attempts before the
+ * transaction that created the row had committed.
  *
- * Only meaningful because `create()` is the sole producer of `pending`: every
- * other write path settles the row into a state this scan ignores. A row that is
- * merely waiting on a slow queue is re-poked too, harmlessly — the second
- * advance to reach it is fenced out.
+ * Only meaningful because `create()` and `retry()` are the sole producers of
+ * `pending`: every other write path settles the row into a state this scan
+ * ignores. A row that is merely waiting on a slow queue is re-poked too,
+ * harmlessly — the second advance to reach it is fenced out.
  */
 export async function selectStalePending(
-	exec: Executor,
+	db: Driver,
 	tenant_id: string,
 	older_than_sec: number,
 	limit: number = 100,
 ): Promise<InstancePoke[]> {
-	const r = await exec.query<InstancePoke>(
-		`SELECT id, seq FROM __workflow_instances
-		  WHERE tenant_id = $1
-		    AND execution_state = $2
-		    AND updated_at < now() - make_interval(secs => $3::float8)
-		  ORDER BY updated_at
-		  LIMIT $4`,
-		[tenant_id, EXECUTION_STATE.PENDING, older_than_sec, limit],
+	const { rows } = await db.query<InstancePoke>(
+		sql`SELECT id, seq FROM __workflow_instances
+		     WHERE tenant_id = ${tenant_id}
+		       AND execution_state = ${EXECUTION_STATE.PENDING}
+		       AND updated_at < now() - make_interval(secs => ${older_than_sec}::float8)
+		     ORDER BY updated_at
+		     LIMIT ${limit}`,
 	);
-	return r.rows;
+	return rows;
 }
 
-const TERMINAL_STATES = [
+const TERMINAL_STATES = inList([
 	EXECUTION_STATE.COMPLETED,
 	EXECUTION_STATE.FAILED,
 	EXECUTION_STATE.CANCELLED,
-];
+]);
 
 /**
  * Finds the live (non-terminal) instance owning this correlation token, if any.
@@ -209,20 +206,19 @@ const TERMINAL_STATES = [
  * the advance re-reads under a lock and is fenced by `seq`.
  */
 export async function findByCorrelation(
-	exec: Executor,
+	db: Driver,
 	tenant_id: string,
 	correlation_token: string,
 ): Promise<WorkflowInstanceRow | null> {
-	const r = await exec.query<WorkflowInstanceRow>(
-		`SELECT ${SELECT_COLUMNS} FROM __workflow_instances
-		  WHERE tenant_id = $1
-		    AND correlation_token = $2
-		    AND NOT (execution_state = ANY($3))
-		  ORDER BY created_at
-		  LIMIT 1`,
-		[tenant_id, correlation_token, TERMINAL_STATES],
+	const { rows } = await db.query<WorkflowInstanceRow>(
+		sql`SELECT ${SELECT_COLUMNS} FROM __workflow_instances
+		     WHERE tenant_id = ${tenant_id}
+		       AND correlation_token = ${correlation_token}
+		       AND execution_state NOT IN ${TERMINAL_STATES}
+		     ORDER BY created_at
+		     LIMIT 1`,
 	);
-	return r.rows[0] ?? null;
+	return rows[0] ?? null;
 }
 
 /**
@@ -234,18 +230,17 @@ export async function findByCorrelation(
  * practice this finds the failed ones.
  */
 export async function findTerminalByCorrelation(
-	exec: Executor,
+	db: Driver,
 	tenant_id: string,
 	correlation_token: string,
 ): Promise<WorkflowInstanceRow | null> {
-	const r = await exec.query<WorkflowInstanceRow>(
-		`SELECT ${SELECT_COLUMNS} FROM __workflow_instances
-		  WHERE tenant_id = $1
-		    AND correlation_token = $2
-		    AND execution_state = ANY($3)
-		  ORDER BY created_at DESC
-		  LIMIT 1`,
-		[tenant_id, correlation_token, TERMINAL_STATES],
+	const { rows } = await db.query<WorkflowInstanceRow>(
+		sql`SELECT ${SELECT_COLUMNS} FROM __workflow_instances
+		     WHERE tenant_id = ${tenant_id}
+		       AND correlation_token = ${correlation_token}
+		       AND execution_state IN ${TERMINAL_STATES}
+		     ORDER BY created_at DESC
+		     LIMIT 1`,
 	);
-	return r.rows[0] ?? null;
+	return rows[0] ?? null;
 }

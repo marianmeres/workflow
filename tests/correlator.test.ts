@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Cron } from "@marianmeres/cron";
+import { toPgDriver } from "@marianmeres/sqlkit/pg";
 import { Jobs } from "@marianmeres/steve";
 import type pg from "pg";
 import { type JobEnqueuer, runAdvance } from "../src/driver.ts";
@@ -31,7 +32,7 @@ function recordingEnqueuer() {
 	const effects: Array<{ handler: string; seq?: number }> = [];
 	const enqueuer: JobEnqueuer = {
 		enqueueAdvance: () => Promise.resolve(),
-		enqueueEffect: (_c, _handler, payload) => {
+		enqueueEffect: (_handler, payload) => {
 			effects.push(payload);
 			return Promise.resolve();
 		},
@@ -42,7 +43,7 @@ function recordingEnqueuer() {
 /** Intercepts the pokes the correlator would hand to steve. */
 function interceptPokes(workflow: Workflow): AdvanceJobPayload[] {
 	const pokes: AdvanceJobPayload[] = [];
-	workflow.enqueueAdvance = (_c, payload) => {
+	workflow.enqueueAdvance = (payload) => {
 		pokes.push(payload);
 		return Promise.resolve();
 	};
@@ -113,7 +114,7 @@ async function park(
 	const id = rows[0].id;
 
 	const run = (patch: Omit<AdvanceJobPayload, "tenant_id" | "instance_id">) =>
-		runAdvance(pool, workflow.registry, enqueuer, {
+		runAdvance(toPgDriver(pool), workflow.registry, enqueuer, {
 			tenant_id,
 			instance_id: id,
 			...patch,
@@ -447,6 +448,59 @@ test("matcher that throws is retried on the next tick", { skip: !PG }, async () 
 
 		await inst.run(pokes[0]);
 		assert.deepStrictEqual((await inst.row()).cursor, "classify_reply");
+	} finally {
+		await pool.end();
+	}
+});
+
+test("matcher whose own statement fails: deferred alone, the tick goes on", {
+	skip: !PG,
+}, async () => {
+	const pool = createPg();
+	await resetSchema(pool);
+	await createMigrate(pool).up("latest");
+
+	try {
+		// A matcher that reads through the driver it shares with the workflow runs
+		// inside the tick's transaction, and on Postgres one failed statement aborts
+		// a transaction. The correlator runs each matcher in a savepoint, so the
+		// failure costs that matcher's row a tick and nothing else.
+		const db = toPgDriver(pool);
+		const { workflow, correlator } = setup({
+			pool,
+			tenantId: "matcher-sql-fail",
+			matchers: {
+				matchEmailReply: async () => {
+					await db.query("SELECT 1 FROM __no_such_table__");
+					return true;
+				},
+			},
+		});
+		const pokes = interceptPokes(workflow);
+		const correlationToken = crypto.randomUUID();
+		await park(pool, workflow, {
+			definitionId: "stock_replenishment",
+			correlationToken,
+		});
+
+		const failing = await workflow.appendInbox({
+			source: "email",
+			correlationToken,
+			payload: { body: "yes please" },
+		});
+		// Claimed second (`ORDER BY received_at`). Nobody owns its token, so the tick
+		// resolves it by marking it processed: a write in the very transaction the
+		// matcher's failure would otherwise have aborted.
+		const stray = await workflow.appendInbox({
+			source: "email",
+			correlationToken: crypto.randomUUID(),
+			payload: {},
+		});
+
+		assert.deepStrictEqual(await correlator.tickOnce(), 1);
+		assert.deepStrictEqual(pokes.length, 0);
+		assert.deepStrictEqual((await inboxRow(pool, failing.id)).processed_at, null);
+		assert.ok((await inboxRow(pool, stray.id)).processed_at);
 	} finally {
 		await pool.end();
 	}
