@@ -1,6 +1,6 @@
 {
   "name": "@marianmeres/workflow",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "description": "PostgreSQL-backed durable workflow / orchestration framework: long-lived persisted FSM instances with version-pinned definitions, durable timer wake-ups, external-signal correlation via an inbox and matchers, and effects run as transactional outbox jobs.",
   "license": "MIT",
   "author": "Marian Meres",
