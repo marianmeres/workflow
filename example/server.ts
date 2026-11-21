@@ -36,7 +36,7 @@
  *   POST /api/instance/:id/retry
  *   POST /api/tick                { what: scheduler | correlator | both }
  *
- * Run with: `pnpm run example` (then open http://127.0.0.1:8000).
+ * Run with: `pnpm run example` (then open http://127.0.0.1:21340).
  */
 
 import { readFile } from "node:fs/promises";
@@ -70,7 +70,8 @@ import {
 
 /* ---- config ---------------------------------------------------------------- */
 
-const PORT = Number(process.env.PORT ?? 8000);
+// 21340: the first of the ports reserved for this project (21340-21349)
+const PORT = Number(process.env.PORT ?? 21340);
 /** `127.0.0.1` by default; a deployment sets `EXAMPLE_HOST=0.0.0.0` deliberately. */
 const HOSTNAME = process.env.EXAMPLE_HOST ?? "127.0.0.1";
 const STATIC_ROOT = fileURLToPath(new URL("./", import.meta.url));

@@ -9,7 +9,7 @@ the graph with the cursor on it, the execution state beside the cursor, the coun
 ```bash
 pnpm install                 # from the repo root
 createdb example_workflow    # or point EXAMPLE_PG_* at a database you already have
-pnpm run example             # → http://127.0.0.1:8000
+pnpm run example             # → http://127.0.0.1:21340
 ```
 
 The bundle is committed, so that is all you need. If you change `example/src/main.ts`:

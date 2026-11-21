@@ -306,7 +306,7 @@ retry it — and watch the graph, the history and the inbox as each of those lan
 ```sh
 pnpm install
 createdb example_workflow    # or point EXAMPLE_PG_* at a database you already have
-pnpm run example             # → http://127.0.0.1:8000
+pnpm run example             # → http://127.0.0.1:21340
 ```
 
 The highlighted node is the cursor; the badge on it is the execution state. The countdown
