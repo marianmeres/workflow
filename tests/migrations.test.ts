@@ -1,5 +1,6 @@
 import { Jobs } from "@marianmeres/steve";
-import { assert, assertEquals } from "@std/assert";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 import { createMigrate, JOB_TYPE_ADVANCE, Workflow } from "../src/mod.ts";
 import {
 	makeDigestCapture,
@@ -31,10 +32,7 @@ const TABLES = ["__workflow_instances", "__workflow_inbox", "__workflow_history"
 
 const STALE_PENDING_IDX = "__workflow_instances_stale_pending_idx";
 
-Deno.test({
-	name: "migration 1.1.0: renames project_id -> tenant_id, preserving data",
-	ignore: !pgConfigured(),
-	async fn() {
+test("migration 1.1.0: renames project_id -> tenant_id, preserving data", { skip: !pgConfigured() }, async () => {
 		const pool = createPg();
 		try {
 			await resetSchema(pool);
@@ -43,8 +41,8 @@ Deno.test({
 			await createMigrate(pool).up("1.0.0");
 			for (const t of TABLES) {
 				const cols = await columns(pool, t);
-				assert(cols.includes("project_id"), `${t} should start with project_id`);
-				assert(!cols.includes("tenant_id"), `${t} should not yet have tenant_id`);
+				assert.ok(cols.includes("project_id"), `${t} should start with project_id`);
+				assert.ok(!cols.includes("tenant_id"), `${t} should not yet have tenant_id`);
 			}
 
 			// Seed legacy data.
@@ -68,11 +66,11 @@ Deno.test({
 			await createMigrate(pool).up("latest");
 			for (const t of TABLES) {
 				const cols = await columns(pool, t);
-				assert(
+				assert.ok(
 					cols.includes("tenant_id"),
 					`${t} should have tenant_id after upgrade`,
 				);
-				assert(
+				assert.ok(
 					!cols.includes("project_id"),
 					`${t} should have dropped project_id`,
 				);
@@ -83,30 +81,26 @@ Deno.test({
 				`SELECT tenant_id, definition_id FROM __workflow_instances WHERE id = $1`,
 				[seeded.id],
 			);
-			assertEquals(inst.rows[0].tenant_id, "acme");
-			assertEquals(inst.rows[0].definition_id, "def");
+			assert.deepStrictEqual(inst.rows[0].tenant_id, "acme");
+			assert.deepStrictEqual(inst.rows[0].definition_id, "def");
 
 			const hist = await pool.query(
 				`SELECT tenant_id FROM __workflow_history WHERE instance_id = $1`,
 				[seeded.id],
 			);
-			assertEquals(hist.rows[0].tenant_id, "acme");
+			assert.deepStrictEqual(hist.rows[0].tenant_id, "acme");
 
 			const inbox = await pool.query(
 				`SELECT tenant_id, correlation_token FROM __workflow_inbox`,
 			);
-			assertEquals(inbox.rows[0].tenant_id, "acme");
-			assertEquals(inbox.rows[0].correlation_token, "tok-1");
+			assert.deepStrictEqual(inbox.rows[0].tenant_id, "acme");
+			assert.deepStrictEqual(inbox.rows[0].correlation_token, "tok-1");
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "migration 1.1.0: idempotent, and reversible via down()",
-	ignore: !pgConfigured(),
-	async fn() {
+test("migration 1.1.0: idempotent, and reversible via down()", { skip: !pgConfigured() }, async () => {
 		const pool = createPg();
 		try {
 			await resetSchema(pool);
@@ -115,7 +109,7 @@ Deno.test({
 			// Re-running the rename against an already-renamed schema is a no-op.
 			await createMigrate(pool).up("latest");
 			for (const t of TABLES) {
-				assert((await columns(pool, t)).includes("tenant_id"));
+				assert.ok((await columns(pool, t)).includes("tenant_id"));
 			}
 
 			await pool.query(
@@ -128,8 +122,8 @@ Deno.test({
 			await createMigrate(pool).down("1.0.0");
 			for (const t of TABLES) {
 				const cols = await columns(pool, t);
-				assert(cols.includes("project_id"), `${t} should be back to project_id`);
-				assert(
+				assert.ok(cols.includes("project_id"), `${t} should be back to project_id`);
+				assert.ok(
 					!cols.includes("tenant_id"),
 					`${t} should no longer have tenant_id`,
 				);
@@ -137,17 +131,13 @@ Deno.test({
 			const { rows } = await pool.query(
 				`SELECT project_id FROM __workflow_instances`,
 			);
-			assertEquals(rows[0].project_id, "acme");
+			assert.deepStrictEqual(rows[0].project_id, "acme");
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "migration 1.1.0: the rename guard ignores other schemas",
-	ignore: !pgConfigured(),
-	async fn() {
+test("migration 1.1.0: the rename guard ignores other schemas", { skip: !pgConfigured() }, async () => {
 		// The second schema is the session's own `pg_temp_N` — the only schema a
 		// test role is guaranteed to be able to create a table in. `max: 1` keeps
 		// the temp table and the migration on one connection (temp schemas are
@@ -163,38 +153,33 @@ Deno.test({
 			await pool.query(`CREATE TEMP TABLE __workflow_instances (tenant_id text)`);
 
 			await createMigrate(pool).up("1.0.0");
-			assert((await columns(pool, "__workflow_instances")).includes("project_id"));
+			assert.ok((await columns(pool, "__workflow_instances")).includes("project_id"));
 
 			await createMigrate(pool).up("latest");
 			const cols = await columns(pool, "__workflow_instances");
-			assert(cols.includes("tenant_id"), "the current schema must be renamed");
-			assert(!cols.includes("project_id"));
+			assert.ok(cols.includes("tenant_id"), "the current schema must be renamed");
+			assert.ok(!cols.includes("project_id"));
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name:
-		"migration 1.2.0: adds the seq fence + stale-pending index, reversible via down('1.1.0')",
-	ignore: !pgConfigured(),
-	async fn() {
+test("migration 1.2.0: adds the seq fence + stale-pending index, reversible via down('1.1.0')", { skip: !pgConfigured() }, async () => {
 		const pool = createPg();
 		try {
 			await resetSchema(pool);
 
 			await createMigrate(pool).up("1.1.0");
-			assert(!(await columns(pool, "__workflow_instances")).includes("seq"));
-			assert(
+			assert.ok(!(await columns(pool, "__workflow_instances")).includes("seq"));
+			assert.ok(
 				!(await indexes(pool, "__workflow_instances")).includes(
 					STALE_PENDING_IDX,
 				),
 			);
 
 			await createMigrate(pool).up("latest");
-			assert((await columns(pool, "__workflow_instances")).includes("seq"));
-			assert(
+			assert.ok((await columns(pool, "__workflow_instances")).includes("seq"));
+			assert.ok(
 				(await indexes(pool, "__workflow_instances")).includes(STALE_PENDING_IDX),
 			);
 
@@ -205,27 +190,22 @@ Deno.test({
 				 VALUES ('acme', 'def', '1.0.0', 'start', 'pending')
 				 RETURNING seq`,
 			);
-			assertEquals(rows[0].seq, 0);
+			assert.deepStrictEqual(rows[0].seq, 0);
 
 			await createMigrate(pool).down("1.1.0");
-			assert(!(await columns(pool, "__workflow_instances")).includes("seq"));
-			assert(
+			assert.ok(!(await columns(pool, "__workflow_instances")).includes("seq"));
+			assert.ok(
 				!(await indexes(pool, "__workflow_instances")).includes(
 					STALE_PENDING_IDX,
 				),
 			);
-			assert((await columns(pool, "__workflow_instances")).includes("tenant_id"));
+			assert.ok((await columns(pool, "__workflow_instances")).includes("tenant_id"));
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name:
-		"upgrade path: an in-flight job with a legacy project_id payload still advances",
-	ignore: !pgConfigured(),
-	async fn() {
+test("upgrade path: an in-flight job with a legacy project_id payload still advances", { skip: !pgConfigured() }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -267,8 +247,8 @@ Deno.test({
 				);
 				return rows[0]?.execution_state === "completed" ? rows[0] : null;
 			});
-			assertEquals(done.execution_state, "completed");
-			assertEquals(capture.sentEmails.length, 1);
+			assert.deepStrictEqual(done.execution_state, "completed");
+			assert.deepStrictEqual(capture.sentEmails.length, 1);
 
 			// History must carry the tenant resolved from the legacy key — without
 			// the fallback this insert would violate NOT NULL and the job would
@@ -277,10 +257,9 @@ Deno.test({
 				`SELECT DISTINCT tenant_id FROM __workflow_history WHERE instance_id = $1`,
 				[inst.id],
 			);
-			assertEquals(rows.map((r) => r.tenant_id), ["legacy-payload"]);
+			assert.deepStrictEqual(rows.map((r) => r.tenant_id), ["legacy-payload"]);
 		} finally {
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });

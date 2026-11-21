@@ -7,7 +7,8 @@
  * with, and no job is ever created or claimed.
  */
 import { Jobs } from "@marianmeres/steve";
-import { assert, assertEquals, assertThrows } from "@std/assert";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 import { effectJobType, JOB_TYPE_ADVANCE, Workflow } from "../src/mod.ts";
 import { createPg, pgConfigured } from "./_pg.ts";
 import { makeRoutingHandlers, routingV1 } from "./fixtures/routing.ts";
@@ -17,10 +18,7 @@ const PG = pgConfigured();
 const ADVANCE = JOB_TYPE_ADVANCE;
 const LEFT = effectJobType("leftEffect");
 
-Deno.test({
-	name: "attach: a second Workflow on the same Jobs throws until detach()",
-	ignore: !PG,
-	async fn() {
+test("attach: a second Workflow on the same Jobs throws until detach()", { skip: !PG }, async () => {
 		const pool = createPg();
 		const jobs = new Jobs({ db: pool });
 		const options = {
@@ -31,38 +29,34 @@ Deno.test({
 		};
 		try {
 			const first = new Workflow({ ...options, tenantId: "first" });
-			assert(jobs.hasHandler(ADVANCE));
-			assert(jobs.hasHandler(LEFT));
+			assert.ok(jobs.hasHandler(ADVANCE));
+			assert.ok(jobs.hasHandler(LEFT));
 
-			const err = assertThrows(() =>
-				new Workflow({ ...options, tenantId: "second" })
-			);
-			assert(
-				String(err).includes("already attached to this Jobs instance"),
-				`unexpected error: ${err}`,
+			assert.throws(
+				() => new Workflow({ ...options, tenantId: "second" }),
+				(err: unknown) => String(err).includes("already attached to this Jobs instance"),
 			);
 			// The refused constructor must not have overwritten anything.
-			assertEquals(first.tenantId, "first");
-			assert(jobs.hasHandler(ADVANCE));
+			assert.deepStrictEqual(first.tenantId, "first");
+			assert.ok(jobs.hasHandler(ADVANCE));
 
 			// A different queue is a different claim.
 			const otherJobs = new Jobs({ db: pool });
 			new Workflow({ ...options, jobs: otherJobs, tenantId: "other" });
 
 			first.detach();
-			assertEquals(jobs.hasHandler(ADVANCE), false);
-			assertEquals(jobs.hasHandler(LEFT), false);
+			assert.deepStrictEqual(jobs.hasHandler(ADVANCE), false);
+			assert.deepStrictEqual(jobs.hasHandler(LEFT), false);
 
 			const second = new Workflow({ ...options, tenantId: "second" });
-			assert(jobs.hasHandler(ADVANCE));
+			assert.ok(jobs.hasHandler(ADVANCE));
 
 			// The detached one no longer owns the queue: re-detaching it (double
 			// teardown, hot reload) must not strip its successor's handlers.
 			first.detach();
-			assert(jobs.hasHandler(ADVANCE));
-			assertEquals(second.tenantId, "second");
+			assert.ok(jobs.hasHandler(ADVANCE));
+			assert.deepStrictEqual(second.tenantId, "second");
 		} finally {
 			await pool.end();
 		}
-	},
 });

@@ -1,6 +1,7 @@
 import { Cron } from "@marianmeres/cron";
 import { Jobs } from "@marianmeres/steve";
-import { assertEquals, assertNotEquals } from "@std/assert";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 import type pg from "pg";
 import {
 	createMigrate,
@@ -38,10 +39,7 @@ function setupRuntime(input: {
 	return { jobs, cron, workflow };
 }
 
-Deno.test({
-	name: "happy path: LOW → SENT → MATCHED → CONFIRMED → _end_ok",
-	ignore: !PG,
-	async fn() {
+test("happy path: LOW → SENT → MATCHED → CONFIRMED → _end_ok", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -72,7 +70,7 @@ Deno.test({
 			});
 
 			const reread = await workflow.find(inst.id);
-			assertEquals(reread?.cursor, "await_reply");
+			assert.deepStrictEqual(reread?.cursor, "await_reply");
 
 			// Drop an inbox signal & let the correlator process it (using tickOnce —
 			// no need to start cron for this test).
@@ -83,7 +81,7 @@ Deno.test({
 			});
 
 			const processed = await correlator.tickOnce();
-			assertEquals(processed, 1);
+			assert.deepStrictEqual(processed, 1);
 
 			const finalRow = await waitUntil(async () => {
 				const row = await workflow.find(inst.id);
@@ -91,7 +89,7 @@ Deno.test({
 					? row
 					: null;
 			});
-			assertEquals(finalRow.cursor, "_end_ok");
+			assert.deepStrictEqual(finalRow.cursor, "_end_ok");
 
 			const history = await getHistory(pool, inst.id);
 			const joined = history
@@ -121,13 +119,9 @@ Deno.test({
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "TIMEOUT path: scheduler wakes a suspended instance after wake_at",
-	ignore: !PG,
-	async fn() {
+test("TIMEOUT path: scheduler wakes a suspended instance after wake_at", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -160,7 +154,7 @@ Deno.test({
 				[inst.id],
 			);
 
-			assertEquals(await scheduler.tickOnce(), { woken: 1, repoked: 0 });
+			assert.deepStrictEqual(await scheduler.tickOnce(), { woken: 1, repoked: 0 });
 
 			const finalRow = await waitUntil(async () => {
 				const row = await workflow.find(inst.id);
@@ -168,18 +162,14 @@ Deno.test({
 					? row
 					: null;
 			});
-			assertEquals(finalRow.cursor, "_end_timeout");
+			assert.deepStrictEqual(finalRow.cursor, "_end_timeout");
 		} finally {
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "FAIL path: handler throws repeatedly → instance marked failed",
-	ignore: !PG,
-	async fn() {
+test("FAIL path: handler throws repeatedly → instance marked failed", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -202,17 +192,14 @@ Deno.test({
 				const row = await workflow.find(inst.id);
 				return row && row.execution_state === EXECUTION_STATE.FAILED ? row : null;
 			});
-			assertNotEquals(finalRow.cursor, "_end_ok");
+			assert.notDeepStrictEqual(finalRow.cursor, "_end_ok");
 		} finally {
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "validator rejects definitions referencing unregistered handlers",
-	fn() {
+test("validator rejects definitions referencing unregistered handlers", () => {
 		const bad = {
 			id: "bad",
 			version: "1.0.0",
@@ -243,5 +230,4 @@ Deno.test({
 			}
 		}
 		if (!threw) throw new Error("expected validator to throw");
-	},
 });

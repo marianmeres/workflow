@@ -8,7 +8,8 @@
  * to advance, only the row `create()` writes.
  */
 import { Jobs } from "@marianmeres/steve";
-import { assertEquals } from "@std/assert";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 import type pg from "pg";
 import {
 	createMigrate,
@@ -50,10 +51,7 @@ async function freshPool(): Promise<pg.Pool> {
 	return pool;
 }
 
-Deno.test({
-	name: "create: input context is shallow-merged over the definition's defaults",
-	ignore: !PG,
-	async fn() {
+test("create: input context is shallow-merged over the definition's defaults", { skip: !PG }, async () => {
 		const pool = await freshPool();
 		const jobs = new Jobs({ db: pool });
 		try {
@@ -72,7 +70,7 @@ Deno.test({
 					definitionVersion: def.version,
 					context: { s: "y" },
 				});
-				assertEquals(
+				assert.deepStrictEqual(
 					overlaid.context,
 					{ n: 1, s: "y" },
 					`overlay ${def.version}`,
@@ -82,7 +80,7 @@ Deno.test({
 					definitionId: def.id,
 					definitionVersion: def.version,
 				});
-				assertEquals(asDeclared.context, { n: 1, s: "x" }, `bare ${def.version}`);
+				assert.deepStrictEqual(asDeclared.context, { n: 1, s: "x" }, `bare ${def.version}`);
 			}
 
 			// A definition without `context` behaves exactly as before.
@@ -90,17 +88,16 @@ Deno.test({
 				definitionId: "routing",
 				definitionVersion: "1.0.0",
 			});
-			assertEquals(noDefaults.context, {});
+			assert.deepStrictEqual(noDefaults.context, {});
 
 			const withInput = await wf.create({
 				definitionId: "routing",
 				definitionVersion: "1.0.0",
 				context: { route: "left" },
 			});
-			assertEquals(withInput.context, { route: "left" });
+			assert.deepStrictEqual(withInput.context, { route: "left" });
 		} finally {
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });

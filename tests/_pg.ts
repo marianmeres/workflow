@@ -1,11 +1,12 @@
+import process from "node:process";
 import pg from "pg";
 
 const env = {
-	host: Deno.env.get("TEST_PG_HOST") || "localhost",
-	database: Deno.env.get("TEST_PG_DATABASE"),
-	user: Deno.env.get("TEST_PG_USER"),
-	password: Deno.env.get("TEST_PG_PASSWORD"),
-	port: parseInt(Deno.env.get("TEST_PG_PORT") || "5432"),
+	host: process.env.TEST_PG_HOST || "localhost",
+	database: process.env.TEST_PG_DATABASE,
+	user: process.env.TEST_PG_USER,
+	password: process.env.TEST_PG_PASSWORD,
+	port: parseInt(process.env.TEST_PG_PORT || "5432"),
 };
 
 /** True iff the minimum env to connect to a test PG is provided. */

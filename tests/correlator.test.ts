@@ -1,6 +1,7 @@
 import { Cron } from "@marianmeres/cron";
 import { Jobs } from "@marianmeres/steve";
-import { assert, assertEquals, assertNotEquals } from "@std/assert";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 import type pg from "pg";
 import {
 	type AdvanceJobPayload,
@@ -136,10 +137,7 @@ async function park(
 	return { id, run, last, row: () => instanceRow(pool, id) };
 }
 
-Deno.test({
-	name: "early signal: deferred while the instance runs, delivered once it waits",
-	ignore: !PG,
-	async fn() {
+test("early signal: deferred while the instance runs, delivered once it waits", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -182,9 +180,9 @@ Deno.test({
 				payload: { body: "yes please" },
 			});
 
-			assertEquals(await correlator.tickOnce(), 0);
-			assertEquals((await inboxRow(pool, signal.id)).processed_at, null);
-			assertEquals(
+			assert.deepStrictEqual(await correlator.tickOnce(), 0);
+			assert.deepStrictEqual((await inboxRow(pool, signal.id)).processed_at, null);
+			assert.deepStrictEqual(
 				(await workflow.find(inst.id))?.execution_state,
 				EXECUTION_STATE.RUNNING,
 			);
@@ -195,26 +193,22 @@ Deno.test({
 				return row?.execution_state === EXECUTION_STATE.WAITING ? row : null;
 			});
 
-			assertEquals(await correlator.tickOnce(), 1);
+			assert.deepStrictEqual(await correlator.tickOnce(), 1);
 
 			const final = await waitUntil(async () => {
 				const row = await workflow.find(inst.id);
 				return row?.execution_state === EXECUTION_STATE.COMPLETED ? row : null;
 			});
-			assertEquals(final.cursor, "_end_ok");
-			assertNotEquals((await inboxRow(pool, signal.id)).processed_at, null);
+			assert.deepStrictEqual(final.cursor, "_end_ok");
+			assert.notDeepStrictEqual((await inboxRow(pool, signal.id)).processed_at, null);
 		} finally {
 			release();
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "timer-only node: a signal during the cooldown is deferred, not delivered",
-	ignore: !PG,
-	async fn() {
+test("timer-only node: a signal during the cooldown is deferred, not delivered", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -229,8 +223,8 @@ Deno.test({
 			});
 
 			const parked = await inst.row();
-			assertEquals(parked.cursor, "cooldown");
-			assertEquals(parked.execution_state, EXECUTION_STATE.WAITING);
+			assert.deepStrictEqual(parked.cursor, "cooldown");
+			assert.deepStrictEqual(parked.execution_state, EXECUTION_STATE.WAITING);
 
 			const signal = await workflow.appendInbox({
 				source: "email",
@@ -239,12 +233,12 @@ Deno.test({
 			});
 
 			// `cooldown` has no MATCHED edge — delivering here would fail the instance.
-			assertEquals(await correlator.tickOnce(), 0);
-			assertEquals(pokes.length, 0);
-			assertEquals((await inboxRow(pool, signal.id)).processed_at, null);
+			assert.deepStrictEqual(await correlator.tickOnce(), 0);
+			assert.deepStrictEqual(pokes.length, 0);
+			assert.deepStrictEqual((await inboxRow(pool, signal.id)).processed_at, null);
 			const survived = await inst.row();
-			assertEquals(survived.execution_state, EXECUTION_STATE.WAITING);
-			assertEquals(survived.cursor, "cooldown");
+			assert.deepStrictEqual(survived.execution_state, EXECUTION_STATE.WAITING);
+			assert.deepStrictEqual(survived.cursor, "cooldown");
 
 			// The cooldown expires; now the instance is at the real wait point.
 			// The timer has to be genuinely due: the scheduler tick only pokes, so
@@ -258,24 +252,20 @@ Deno.test({
 				expected_seq: survived.seq,
 				outcome: "TIMEOUT",
 			});
-			assertEquals((await inst.row()).cursor, "await_reply");
+			assert.deepStrictEqual((await inst.row()).cursor, "await_reply");
 
-			assertEquals(await correlator.tickOnce(), 1);
-			assertEquals(pokes.length, 1);
+			assert.deepStrictEqual(await correlator.tickOnce(), 1);
+			assert.deepStrictEqual(pokes.length, 1);
 			await inst.run(pokes[0]);
 
-			assertEquals((await inst.row()).cursor, "classify_reply");
-			assertNotEquals((await inboxRow(pool, signal.id)).processed_at, null);
+			assert.deepStrictEqual((await inst.row()).cursor, "classify_reply");
+			assert.notDeepStrictEqual((await inboxRow(pool, signal.id)).processed_at, null);
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "delivery: the correlator only pokes; the advance settles it atomically",
-	ignore: !PG,
-	async fn() {
+test("delivery: the correlator only pokes; the advance settles it atomically", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -289,7 +279,7 @@ Deno.test({
 				correlationToken,
 			});
 			const waiting = await inst.row();
-			assertEquals(waiting.cursor, "await_reply");
+			assert.deepStrictEqual(waiting.cursor, "await_reply");
 
 			const signal = await workflow.appendInbox({
 				source: "email",
@@ -299,40 +289,40 @@ Deno.test({
 
 			// Two ticks before the poke is consumed: the row is still unprocessed,
 			// so the second tick re-pokes it.
-			assertEquals(await correlator.tickOnce(), 1);
-			assertEquals(await correlator.tickOnce(), 1);
-			assertEquals(pokes.length, 2);
-			assertEquals(pokes[0].kind, "signal");
-			assertEquals(pokes[0].inbox_id, signal.id);
-			assertEquals(pokes[0].expected_seq, waiting.seq);
-			assertEquals(pokes[0].outcome, undefined);
+			assert.deepStrictEqual(await correlator.tickOnce(), 1);
+			assert.deepStrictEqual(await correlator.tickOnce(), 1);
+			assert.deepStrictEqual(pokes.length, 2);
+			assert.deepStrictEqual(pokes[0].kind, "signal");
+			assert.deepStrictEqual(pokes[0].inbox_id, signal.id);
+			assert.deepStrictEqual(pokes[0].expected_seq, waiting.seq);
+			assert.deepStrictEqual(pokes[0].outcome, undefined);
 
 			// The correlator wrote nothing: no history, no instance row change.
-			assertEquals((await inboxRow(pool, signal.id)).processed_at, null);
+			assert.deepStrictEqual((await inboxRow(pool, signal.id)).processed_at, null);
 			const untouched = await inst.row();
-			assertEquals(untouched.execution_state, EXECUTION_STATE.WAITING);
-			assertEquals(untouched.seq, waiting.seq);
+			assert.deepStrictEqual(untouched.execution_state, EXECUTION_STATE.WAITING);
+			assert.deepStrictEqual(untouched.seq, waiting.seq);
 
 			await inst.run(pokes[0]);
 
 			const delivered = await inst.row();
-			assertEquals(delivered.cursor, "classify_reply");
-			assertEquals(delivered.seq, waiting.seq + 1);
-			assertNotEquals((await inboxRow(pool, signal.id)).processed_at, null);
+			assert.deepStrictEqual(delivered.cursor, "classify_reply");
+			assert.deepStrictEqual(delivered.seq, waiting.seq + 1);
+			assert.notDeepStrictEqual((await inboxRow(pool, signal.id)).processed_at, null);
 
 			const received = (await getHistory(pool, inst.id)).find(
 				(h) => h.event_type === "signal_received",
 			);
-			assert(received, "expected a signal_received history row");
-			assertEquals(received.from_node, "await_reply");
-			assertEquals(received.data.inbox_id, signal.id);
-			assertEquals(received.data.source, "email");
+			assert.ok(received, "expected a signal_received history row");
+			assert.deepStrictEqual(received.from_node, "await_reply");
+			assert.deepStrictEqual(received.data.inbox_id, signal.id);
+			assert.deepStrictEqual(received.data.source, "email");
 
 			// The duplicate poke is fenced out — no second delivery.
 			await inst.run(pokes[1]);
 			const after = await inst.row();
-			assertEquals(after.seq, delivered.seq);
-			assertEquals(
+			assert.deepStrictEqual(after.seq, delivered.seq);
+			assert.deepStrictEqual(
 				(await getHistory(pool, inst.id)).filter(
 					(h) => h.event_type === "signal_received",
 				).length,
@@ -341,13 +331,9 @@ Deno.test({
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "two signals for one token: the second waits its turn instead of being dropped",
-	ignore: !PG,
-	async fn() {
+test("two signals for one token: the second waits its turn instead of being dropped", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -373,17 +359,17 @@ Deno.test({
 			});
 
 			// One poke per instance per tick.
-			assertEquals(await correlator.tickOnce(), 1);
-			assertEquals(pokes.length, 1);
-			assertEquals(pokes[0].inbox_id, first.id);
-			assertEquals((await inboxRow(pool, second.id)).processed_at, null);
+			assert.deepStrictEqual(await correlator.tickOnce(), 1);
+			assert.deepStrictEqual(pokes.length, 1);
+			assert.deepStrictEqual(pokes[0].inbox_id, first.id);
+			assert.deepStrictEqual((await inboxRow(pool, second.id)).processed_at, null);
 
 			await inst.run(pokes[0]);
-			assertNotEquals((await inboxRow(pool, first.id)).processed_at, null);
+			assert.notDeepStrictEqual((await inboxRow(pool, first.id)).processed_at, null);
 
 			// Instance is running the classify step — the second signal keeps waiting.
-			assertEquals(await correlator.tickOnce(), 0);
-			assertEquals((await inboxRow(pool, second.id)).processed_at, null);
+			assert.deepStrictEqual(await correlator.tickOnce(), 0);
+			assert.deepStrictEqual((await inboxRow(pool, second.id)).processed_at, null);
 
 			await inst.run({
 				kind: "effect",
@@ -397,22 +383,18 @@ Deno.test({
 				outcome: "OK",
 				handler: inst.last().handler,
 			});
-			assertEquals((await inst.row()).execution_state, EXECUTION_STATE.COMPLETED);
+			assert.deepStrictEqual((await inst.row()).execution_state, EXECUTION_STATE.COMPLETED);
 
 			// No live instance owns the token any more: resolved, not retried forever.
-			assertEquals(await correlator.tickOnce(), 1);
-			assertNotEquals((await inboxRow(pool, second.id)).processed_at, null);
-			assertEquals(pokes.length, 1);
+			assert.deepStrictEqual(await correlator.tickOnce(), 1);
+			assert.notDeepStrictEqual((await inboxRow(pool, second.id)).processed_at, null);
+			assert.deepStrictEqual(pokes.length, 1);
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "matcher that throws is retried on the next tick",
-	ignore: !PG,
-	async fn() {
+test("matcher that throws is retried on the next tick", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -444,26 +426,22 @@ Deno.test({
 				payload: { body: "yes please" },
 			});
 
-			assertEquals(await correlator.tickOnce(), 0);
-			assertEquals(pokes.length, 0);
-			assertEquals((await inboxRow(pool, signal.id)).processed_at, null);
+			assert.deepStrictEqual(await correlator.tickOnce(), 0);
+			assert.deepStrictEqual(pokes.length, 0);
+			assert.deepStrictEqual((await inboxRow(pool, signal.id)).processed_at, null);
 
-			assertEquals(await correlator.tickOnce(), 1);
-			assertEquals(pokes.length, 1);
-			assertEquals(pokes[0].inbox_id, signal.id);
+			assert.deepStrictEqual(await correlator.tickOnce(), 1);
+			assert.deepStrictEqual(pokes.length, 1);
+			assert.deepStrictEqual(pokes[0].inbox_id, signal.id);
 
 			await inst.run(pokes[0]);
-			assertEquals((await inst.row()).cursor, "classify_reply");
+			assert.deepStrictEqual((await inst.row()).cursor, "classify_reply");
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "handler-set correlation token: applied at the settle point, null clears it",
-	ignore: !PG,
-	async fn() {
+test("handler-set correlation token: applied at the settle point, null clears it", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -496,20 +474,20 @@ Deno.test({
 				definitionId: "stock_replenishment",
 				definitionVersion: "1.0.0",
 			});
-			assertEquals(inst.correlation_token, null);
+			assert.deepStrictEqual(inst.correlation_token, null);
 
 			const waiting = await waitUntil(async () => {
 				const row = await workflow.find(inst.id);
 				return row?.execution_state === EXECUTION_STATE.WAITING ? row : null;
 			});
-			assertEquals(waiting.cursor, "await_reply");
-			assertEquals(waiting.correlation_token, "msg-42");
+			assert.deepStrictEqual(waiting.cursor, "await_reply");
+			assert.deepStrictEqual(waiting.correlation_token, "msg-42");
 
 			const transition = (await getHistory(pool, inst.id)).find(
 				(h) => h.event_type === "transition" && h.data.outcome === "SENT",
 			);
-			assert(transition, "expected a transition history row for the SENT outcome");
-			assertEquals(transition.data.correlation_token, "msg-42");
+			assert.ok(transition, "expected a transition history row for the SENT outcome");
+			assert.deepStrictEqual(transition.data.correlation_token, "msg-42");
 
 			// The wait point is now reachable by the token the handler produced.
 			const signal = await workflow.appendInbox({
@@ -517,34 +495,30 @@ Deno.test({
 				correlationToken: "msg-42",
 				payload: { body: "yes please" },
 			});
-			assertEquals(await correlator.tickOnce(), 1);
+			assert.deepStrictEqual(await correlator.tickOnce(), 1);
 
 			const cleared = await waitUntil(async () => {
 				const row = await workflow.find(inst.id);
 				return row?.cursor === "write_order" ? row : null;
 			});
-			assertEquals(cleared.execution_state, EXECUTION_STATE.RUNNING);
-			assertEquals(cleared.correlation_token, null);
+			assert.deepStrictEqual(cleared.execution_state, EXECUTION_STATE.RUNNING);
+			assert.deepStrictEqual(cleared.correlation_token, null);
 
 			release();
 			const final = await waitUntil(async () => {
 				const row = await workflow.find(inst.id);
 				return row?.execution_state === EXECUTION_STATE.COMPLETED ? row : null;
 			});
-			assertEquals(final.cursor, "_end_ok");
-			assertNotEquals((await inboxRow(pool, signal.id)).processed_at, null);
+			assert.deepStrictEqual(final.cursor, "_end_ok");
+			assert.notDeepStrictEqual((await inboxRow(pool, signal.id)).processed_at, null);
 		} finally {
 			release();
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "no live owner: the row is marked processed on the first tick",
-	ignore: !PG,
-	async fn() {
+test("no live owner: the row is marked processed on the first tick", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -574,19 +548,18 @@ Deno.test({
 				payload: { body: "too late" },
 			});
 
-			assertEquals(await correlator.tickOnce(), 2);
-			assertEquals(pokes.length, 0);
-			assertNotEquals((await inboxRow(pool, orphan.id)).processed_at, null);
-			assertNotEquals((await inboxRow(pool, late.id)).processed_at, null);
+			assert.deepStrictEqual(await correlator.tickOnce(), 2);
+			assert.deepStrictEqual(pokes.length, 0);
+			assert.notDeepStrictEqual((await inboxRow(pool, orphan.id)).processed_at, null);
+			assert.notDeepStrictEqual((await inboxRow(pool, late.id)).processed_at, null);
 
 			const rejected = (await getHistory(pool, inst.id)).find(
 				(h) => h.event_type === "signal_rejected",
 			);
-			assert(rejected, "expected a signal_rejected history row");
-			assertEquals(rejected.data.inbox_id, late.id);
-			assertEquals(rejected.data.reason, "instance is failed");
+			assert.ok(rejected, "expected a signal_rejected history row");
+			assert.deepStrictEqual(rejected.data.inbox_id, late.id);
+			assert.deepStrictEqual(rejected.data.reason, "instance is failed");
 		} finally {
 			await pool.end();
 		}
-	},
 });

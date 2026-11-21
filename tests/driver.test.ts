@@ -7,7 +7,8 @@
  * cron. The behaviors under test are decided inside the advance transaction, so
  * a queue would only add latency and flakiness.
  */
-import { assert, assertEquals } from "@std/assert";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 import type pg from "pg";
 import {
 	type AdvanceJobPayload,
@@ -93,10 +94,7 @@ async function freshPool(): Promise<pg.Pool> {
 	return pool;
 }
 
-Deno.test({
-	name: "pure: ENTER routes by guard, left and right, in one advance each",
-	ignore: !PG,
-	async fn() {
+test("pure: ENTER routes by guard, left and right, in one advance each", { skip: !PG }, async () => {
 		const pool = await freshPool();
 		try {
 			const reg = registry();
@@ -121,20 +119,16 @@ Deno.test({
 				});
 
 				const row = await reread(pool, inst.id);
-				assertEquals(row.cursor, gate, `route "${route}" landed wrong`);
-				assertEquals(row.execution_state, EXECUTION_STATE.RUNNING);
-				assertEquals(effects.map((e) => e.handler), [handler]);
+				assert.deepStrictEqual(row.cursor, gate, `route "${route}" landed wrong`);
+				assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.RUNNING);
+				assert.deepStrictEqual(effects.map((e) => e.handler), [handler]);
 			}
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "pure: two hops then an effect dispatch, all within one advance",
-	ignore: !PG,
-	async fn() {
+test("pure: two hops then an effect dispatch, all within one advance", { skip: !PG }, async () => {
 		const pool = await freshPool();
 		try {
 			const inst = await seedInstance(pool, "pure-hops", {
@@ -151,17 +145,17 @@ Deno.test({
 			});
 
 			// The whole pure chain is inlined: no advance job is queued to walk it.
-			assertEquals(advances.length, 0);
-			assertEquals(effects.length, 1);
-			assertEquals(effects[0].handler, "leftEffect");
-			assertEquals(effects[0].cursor, "do_left");
+			assert.deepStrictEqual(advances.length, 0);
+			assert.deepStrictEqual(effects.length, 1);
+			assert.deepStrictEqual(effects[0].handler, "leftEffect");
+			assert.deepStrictEqual(effects[0].cursor, "do_left");
 
 			const row = await reread(pool, inst.id);
-			assertEquals(row.cursor, "do_left");
-			assertEquals(row.previous_cursor, "left_gate");
+			assert.deepStrictEqual(row.cursor, "do_left");
+			assert.deepStrictEqual(row.previous_cursor, "left_gate");
 
 			const history = await getHistory(pool, inst.id);
-			assertEquals(
+			assert.deepStrictEqual(
 				history.map((h) => `${h.event_type}:${h.from_node}>${h.to_node ?? "_"}`),
 				[
 					"transition:classify>left_gate",
@@ -172,13 +166,9 @@ Deno.test({
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "pure: a self-cycling node is stopped by the hop guard, not looped forever",
-	ignore: !PG,
-	async fn() {
+test("pure: a self-cycling node is stopped by the hop guard, not looped forever", { skip: !PG }, async () => {
 		const pool = await freshPool();
 		try {
 			const inst = await seedInstance(pool, "pure-cycle", { cursor: "spin" });
@@ -191,31 +181,27 @@ Deno.test({
 				expected_seq: inst.seq,
 			});
 
-			assertEquals(effects.length, 0);
+			assert.deepStrictEqual(effects.length, 0);
 			const row = await reread(pool, inst.id);
-			assertEquals(row.execution_state, EXECUTION_STATE.FAILED);
+			assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.FAILED);
 
 			const history = await getHistory(pool, inst.id);
 			const failed = history.at(-1);
-			assertEquals(failed?.event_type, HISTORY_EVENT.FAILED);
+			assert.deepStrictEqual(failed?.event_type, HISTORY_EVENT.FAILED);
 			const reason = String(failed?.data.reason);
-			assert(
+			assert.ok(
 				/exceeded \d+ pure-state hops/.test(reason),
 				`unexpected reason: ${reason}`,
 			);
 			// One `transition` per hop taken, and the guard bailed out.
 			const hops = history.filter((h) => h.event_type === HISTORY_EVENT.TRANSITION);
-			assert(hops.length > 1, `expected several hops, got ${hops.length}`);
+			assert.ok(hops.length > 1, `expected several hops, got ${hops.length}`);
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "rejection: an outcome the node does not accept fails the instance",
-	ignore: !PG,
-	async fn() {
+test("rejection: an outcome the node does not accept fails the instance", { skip: !PG }, async () => {
 		const pool = await freshPool();
 		try {
 			const inst = await seedInstance(pool, "reject", {
@@ -234,26 +220,22 @@ Deno.test({
 				handler: "leftEffect",
 			});
 
-			assertEquals(effects.length, 0);
+			assert.deepStrictEqual(effects.length, 0);
 			const row = await reread(pool, inst.id);
-			assertEquals(row.execution_state, EXECUTION_STATE.FAILED);
-			assertEquals(row.cursor, "do_left");
+			assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.FAILED);
+			assert.deepStrictEqual(row.cursor, "do_left");
 
 			const events = (await getHistory(pool, inst.id)).map((h) => h.event_type);
-			assertEquals(events, [
+			assert.deepStrictEqual(events, [
 				HISTORY_EVENT.TRANSITION_REJECTED,
 				HISTORY_EVENT.FAILED,
 			]);
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "unknown definition: an unregistered version fails the instance",
-	ignore: !PG,
-	async fn() {
+test("unknown definition: an unregistered version fails the instance", { skip: !PG }, async () => {
 		const pool = await freshPool();
 		try {
 			const inst = await seedInstance(pool, "unknown-def", {
@@ -269,19 +251,18 @@ Deno.test({
 				expected_seq: inst.seq,
 			});
 
-			assertEquals(effects.length, 0);
+			assert.deepStrictEqual(effects.length, 0);
 			const row = await reread(pool, inst.id);
-			assertEquals(row.execution_state, EXECUTION_STATE.FAILED);
+			assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.FAILED);
 
 			const history = await getHistory(pool, inst.id);
-			assertEquals(history.length, 1);
-			assertEquals(history[0].event_type, HISTORY_EVENT.FAILED);
-			assert(
+			assert.deepStrictEqual(history.length, 1);
+			assert.deepStrictEqual(history[0].event_type, HISTORY_EVENT.FAILED);
+			assert.ok(
 				String(history[0].data.reason).includes("routing@9.9.9"),
 				`unexpected reason: ${history[0].data.reason}`,
 			);
 		} finally {
 			await pool.end();
 		}
-	},
 });

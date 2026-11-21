@@ -1,6 +1,7 @@
 import { Cron } from "@marianmeres/cron";
 import { Jobs } from "@marianmeres/steve";
-import { assert, assertEquals } from "@std/assert";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 import type pg from "pg";
 import {
 	type AdvanceJobPayload,
@@ -65,10 +66,7 @@ const reread = async (pool: pg.Pool, id: string) => {
 	return rows[0];
 };
 
-Deno.test({
-	name: "fence: a replayed initial advance dispatches its effect only once",
-	ignore: !PG,
-	async fn() {
+test("fence: a replayed initial advance dispatches its effect only once", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -110,18 +108,14 @@ Deno.test({
 			const { rows } = await pool.query<{ n: string }>(
 				`SELECT count(*) AS n FROM __job WHERE type = 'workflow.effect.checkInventory'`,
 			);
-			assertEquals(rows[0].n, "1");
+			assert.deepStrictEqual(rows[0].n, "1");
 		} finally {
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "fence: a duplicate effect-completion advance is a no-op, not a failure",
-	ignore: !PG,
-	async fn() {
+test("fence: a duplicate effect-completion advance is a no-op, not a failure", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -137,8 +131,8 @@ Deno.test({
 				kind: "start",
 				expected_seq: inst.seq,
 			});
-			assertEquals(effects.length, 1);
-			assertEquals(effects[0].handler, "checkInventory");
+			assert.deepStrictEqual(effects.length, 1);
+			assert.deepStrictEqual(effects[0].handler, "checkInventory");
 
 			// checkInventory completed; steve re-ran it, so the same completion
 			// advance arrives twice.
@@ -155,31 +149,27 @@ Deno.test({
 			await runAdvance(pool, reg, enqueuer, completion);
 
 			const row = await reread(pool, inst.id);
-			assertEquals(row.execution_state, EXECUTION_STATE.RUNNING);
-			assertEquals(row.cursor, "send_order");
+			assert.deepStrictEqual(row.execution_state, EXECUTION_STATE.RUNNING);
+			assert.deepStrictEqual(row.cursor, "send_order");
 			// One dispatch per node — the second completion moved nothing.
-			assertEquals(effects.map((e) => e.handler), [
+			assert.deepStrictEqual(effects.map((e) => e.handler), [
 				"checkInventory",
 				"sendOrderEmail",
 			]);
-			assertEquals(advances.length, 0);
+			assert.deepStrictEqual(advances.length, 0);
 
 			const events = (await getHistory(pool, inst.id)).map((h) => h.event_type);
-			assert(
+			assert.ok(
 				!events.includes("transition_rejected"),
 				`unexpected rejection: ${events.join(", ")}`,
 			);
-			assertEquals(events.filter((e) => e === "effect_completed").length, 1);
+			assert.deepStrictEqual(events.filter((e) => e === "effect_completed").length, 1);
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "fence: a stale effect job's failure does not kill a moved-on instance",
-	ignore: !PG,
-	async fn() {
+test("fence: a stale effect job's failure does not kill a moved-on instance", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -211,10 +201,10 @@ Deno.test({
 			await failEffectJob(pool, staleEffect, "steve: expired");
 
 			const after = await reread(pool, inst.id);
-			assertEquals(after.execution_state, moved.execution_state);
-			assertEquals(after.cursor, moved.cursor);
-			assertEquals(after.seq, moved.seq);
-			assert(
+			assert.deepStrictEqual(after.execution_state, moved.execution_state);
+			assert.deepStrictEqual(after.cursor, moved.cursor);
+			assert.deepStrictEqual(after.seq, moved.seq);
+			assert.ok(
 				!(await getHistory(pool, inst.id)).some((h) =>
 					h.event_type === "effect_failed"
 				),
@@ -222,14 +212,13 @@ Deno.test({
 
 			// Same call, current fence: now it must fail the instance.
 			await failEffectJob(pool, effects[1], "steve: expired");
-			assertEquals(
+			assert.deepStrictEqual(
 				(await reread(pool, inst.id)).execution_state,
 				EXECUTION_STATE.FAILED,
 			);
 		} finally {
 			await pool.end();
 		}
-	},
 });
 
 /** A Workflow wired to a real (but not yet started) Jobs, plus its scheduler. */
@@ -253,10 +242,7 @@ function setupScheduler(
 	return { cron, jobs, workflow, scheduler };
 }
 
-Deno.test({
-	name: "poke: two scheduler ticks over one due row apply TIMEOUT once",
-	ignore: !PG,
-	async fn() {
+test("poke: two scheduler ticks over one due row apply TIMEOUT once", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -290,8 +276,8 @@ Deno.test({
 				handler: "sendOrderEmail",
 			});
 			const waiting = await reread(pool, inst.id);
-			assertEquals(waiting.execution_state, EXECUTION_STATE.WAITING);
-			assertEquals(waiting.cursor, "await_reply");
+			assert.deepStrictEqual(waiting.execution_state, EXECUTION_STATE.WAITING);
+			assert.deepStrictEqual(waiting.cursor, "await_reply");
 
 			await pool.query(
 				`UPDATE __workflow_instances SET wake_at = now() - interval '1 minute' WHERE id = $1`,
@@ -300,24 +286,24 @@ Deno.test({
 
 			// The tick no longer claims the row, so it is still due on the second
 			// pass and gets poked again — with the same, now duplicated, fence.
-			assertEquals(await scheduler.tickOnce(), { woken: 1, repoked: 0 });
-			assertEquals(await scheduler.tickOnce(), { woken: 1, repoked: 0 });
+			assert.deepStrictEqual(await scheduler.tickOnce(), { woken: 1, repoked: 0 });
+			assert.deepStrictEqual(await scheduler.tickOnce(), { woken: 1, repoked: 0 });
 			const { rows: queued } = await pool.query<{ n: string }>(
 				`SELECT count(*) AS n FROM __job WHERE type = $1`,
 				[JOB_TYPE_ADVANCE],
 			);
-			assertEquals(queued[0].n, "2");
+			assert.deepStrictEqual(queued[0].n, "2");
 
 			await jobs.start(2);
 			const done = await waitUntil(async () => {
 				const row = await workflow.find(inst.id);
 				return row?.execution_state === EXECUTION_STATE.COMPLETED ? row : null;
 			});
-			assertEquals(done.cursor, "_end_timeout");
+			assert.deepStrictEqual(done.cursor, "_end_timeout");
 
 			const events = (await getHistory(pool, inst.id)).map((h) => h.event_type);
-			assertEquals(events.filter((e) => e === "timeout").length, 1);
-			assert(
+			assert.deepStrictEqual(events.filter((e) => e === "timeout").length, 1);
+			assert.ok(
 				!events.includes("transition_rejected"),
 				`unexpected rejection: ${events.join(", ")}`,
 			);
@@ -325,13 +311,9 @@ Deno.test({
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "re-poke: a stale pending row with no job is advanced by the next tick",
-	ignore: !PG,
-	async fn() {
+test("re-poke: a stale pending row with no job is advanced by the next tick", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -349,26 +331,25 @@ Deno.test({
 			const inst = await seedInstance(pool, "repoke");
 
 			// Too fresh to be stranded — it may still be someone's in-flight job.
-			assertEquals(await scheduler.tickOnce(), { woken: 0, repoked: 0 });
+			assert.deepStrictEqual(await scheduler.tickOnce(), { woken: 0, repoked: 0 });
 
 			await pool.query(
 				`UPDATE __workflow_instances SET updated_at = now() - interval '10 minutes' WHERE id = $1`,
 				[inst.id],
 			);
-			assertEquals(await disabled.tickOnce(), { woken: 0, repoked: 0 });
-			assertEquals(await scheduler.tickOnce(), { woken: 0, repoked: 1 });
+			assert.deepStrictEqual(await disabled.tickOnce(), { woken: 0, repoked: 0 });
+			assert.deepStrictEqual(await scheduler.tickOnce(), { woken: 0, repoked: 1 });
 
 			await jobs.start(2);
 			const row = await waitUntil(async () => {
 				const r = await workflow.find(inst.id);
 				return r?.execution_state === EXECUTION_STATE.WAITING ? r : null;
 			});
-			assertEquals(row.cursor, "await_reply");
+			assert.deepStrictEqual(row.cursor, "await_reply");
 		} finally {
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
 /** Its first hop throws inside the transition action, on every attempt. */
@@ -395,10 +376,7 @@ const throwingActionV1: WorkflowDefinition = {
 	},
 };
 
-Deno.test({
-	name: "advance failure: a throwing action fails the instance with its message",
-	ignore: !PG,
-	async fn() {
+test("advance failure: a throwing action fails the instance with its message", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -431,17 +409,16 @@ Deno.test({
 			const failed = (await getHistory(pool, inst.id)).find(
 				(h) => h.event_type === "failed",
 			);
-			assert(failed, "expected a `failed` history row");
-			assert(
+			assert.ok(failed, "expected a `failed` history row");
+			assert.ok(
 				String(failed.data.reason).includes("action exploded"),
 				`reason does not carry the error: ${failed.data.reason}`,
 			);
-			assert(failed.data.job_uid, "expected the failing job's uid on the row");
+			assert.ok(failed.data.job_uid, "expected the failing job's uid on the row");
 		} finally {
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
 /** A Workflow whose one effect (`checkInventory` → OK) completes the instance. */
@@ -483,7 +460,7 @@ async function crashRunningJob(
 		  WHERE type = $1 AND status = 'pending'`,
 		[type],
 	);
-	assertEquals(r.rowCount, 1, `expected exactly one pending ${type} job`);
+	assert.deepStrictEqual(r.rowCount, 1, `expected exactly one pending ${type} job`);
 	return await jobs.cleanup(0);
 }
 
@@ -497,10 +474,7 @@ const countJobs = async (pool: pg.Pool, type: string) => {
 
 const EFFECT_TYPE = "workflow.effect.checkInventory";
 
-Deno.test({
-	name: "expired: a crashed effect job is re-dispatched and the workflow completes",
-	ignore: !PG,
-	async fn() {
+test("expired: a crashed effect job is re-dispatched and the workflow completes", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -517,9 +491,9 @@ Deno.test({
 				kind: "start",
 				expected_seq: inst.seq,
 			});
-			assertEquals(await countJobs(pool, EFFECT_TYPE), 1);
+			assert.deepStrictEqual(await countJobs(pool, EFFECT_TYPE), 1);
 
-			assertEquals(await crashRunningJob(pool, jobs, EFFECT_TYPE), 1);
+			assert.deepStrictEqual(await crashRunningJob(pool, jobs, EFFECT_TYPE), 1);
 			await waitUntil(() => countJobs(pool, EFFECT_TYPE).then((n) => n === 2));
 
 			const { rows } = await pool.query<{ redispatch: string }>(
@@ -527,17 +501,17 @@ Deno.test({
 				  WHERE type = $1 AND status = 'pending'`,
 				[EFFECT_TYPE],
 			);
-			assertEquals(rows.map((r) => r.redispatch), ["1"]);
+			assert.deepStrictEqual(rows.map((r) => r.redispatch), ["1"]);
 
 			await jobs.start(2);
 			const done = await waitUntil(async () => {
 				const r = await workflow.find(inst.id);
 				return r?.execution_state === EXECUTION_STATE.COMPLETED ? r : null;
 			});
-			assertEquals(done.cursor, "_end_ok");
+			assert.deepStrictEqual(done.cursor, "_end_ok");
 
 			const events = (await getHistory(pool, inst.id)).map((h) => h.event_type);
-			assert(
+			assert.ok(
 				!events.includes("effect_failed"),
 				`unexpected failure: ${events.join(", ")}`,
 			);
@@ -545,13 +519,9 @@ Deno.test({
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "expired: the instance fails once the redispatch budget is spent",
-	ignore: !PG,
-	async fn() {
+test("expired: the instance fails once the redispatch budget is spent", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -568,24 +538,24 @@ Deno.test({
 				expected_seq: inst.seq,
 			});
 
-			assertEquals(await crashRunningJob(pool, jobs, EFFECT_TYPE), 1);
+			assert.deepStrictEqual(await crashRunningJob(pool, jobs, EFFECT_TYPE), 1);
 			await waitUntil(() => countJobs(pool, EFFECT_TYPE).then((n) => n === 2));
 
-			assertEquals(await crashRunningJob(pool, jobs, EFFECT_TYPE), 1);
+			assert.deepStrictEqual(await crashRunningJob(pool, jobs, EFFECT_TYPE), 1);
 			const failed = await waitUntil(async () => {
 				const r = await workflow.find(inst.id);
 				return r?.execution_state === EXECUTION_STATE.FAILED ? r : null;
 			});
-			assertEquals(failed.cursor, "detect_low_stock");
+			assert.deepStrictEqual(failed.cursor, "detect_low_stock");
 			// Nothing re-queued past the budget.
-			assertEquals(await countJobs(pool, EFFECT_TYPE), 2);
+			assert.deepStrictEqual(await countJobs(pool, EFFECT_TYPE), 2);
 
 			const event = (await getHistory(pool, inst.id)).find(
 				(h) => h.event_type === "effect_failed",
 			);
-			assert(event, "expected an `effect_failed` history row");
-			assertEquals(event.data.handler, "checkInventory");
-			assert(
+			assert.ok(event, "expected an `effect_failed` history row");
+			assert.deepStrictEqual(event.data.handler, "checkInventory");
+			assert.ok(
 				String(event.data.reason).includes("redispatch limit"),
 				`reason: ${event.data.reason}`,
 			);
@@ -593,5 +563,4 @@ Deno.test({
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });

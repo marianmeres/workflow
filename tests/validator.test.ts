@@ -5,7 +5,8 @@
  *
  * Pure unit tests — no database, no queue.
  */
-import { assertThrows } from "@std/assert";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 import {
 	validateDefinition,
 	type WorkflowDefinition,
@@ -42,24 +43,27 @@ function def(states: States): WorkflowDefinition {
 }
 
 function assertRejects(states: States, message: string): void {
-	assertThrows(() => validateDefinition(def(states), available), Error, message);
+	assert.throws(
+		() => validateDefinition(def(states), available),
+		(e: unknown) => e instanceof Error && e.message.includes(message),
+	);
 }
 
-Deno.test("validator: pure state without ENTER (or *) is rejected", () => {
+test("validator: pure state without ENTER (or *) is rejected", () => {
 	assertRejects(
 		{ p: { meta: { kind: "pure" }, on: { OTHER: "_end" } }, _end: END },
 		`pure state "p" has no "ENTER" (or "*") transition`,
 	);
 });
 
-Deno.test("validator: pure state routing on the wildcard is accepted", () => {
+test("validator: pure state routing on the wildcard is accepted", () => {
 	validateDefinition(
 		def({ p: { meta: { kind: "pure" }, on: { "*": "_end" } }, _end: END }),
 		available,
 	);
 });
 
-Deno.test("validator: effectful state with an empty `on` is rejected", () => {
+test("validator: effectful state with an empty `on` is rejected", () => {
 	assertRejects(
 		{
 			e: { meta: { kind: "effectful", handler: "doEffect" }, on: {} },
@@ -69,7 +73,7 @@ Deno.test("validator: effectful state with an empty `on` is rejected", () => {
 	);
 });
 
-Deno.test("validator: suspending state with a matcher but no MATCHED is rejected", () => {
+test("validator: suspending state with a matcher but no MATCHED is rejected", () => {
 	assertRejects(
 		{
 			s: {
@@ -82,7 +86,7 @@ Deno.test("validator: suspending state with a matcher but no MATCHED is rejected
 	);
 });
 
-Deno.test("validator: suspending state with a timeoutSec but no TIMEOUT is rejected", () => {
+test("validator: suspending state with a timeoutSec but no TIMEOUT is rejected", () => {
 	assertRejects(
 		{
 			s: {
@@ -95,7 +99,7 @@ Deno.test("validator: suspending state with a timeoutSec but no TIMEOUT is rejec
 	);
 });
 
-Deno.test("validator: non-positive or non-finite timeoutSec is rejected", () => {
+test("validator: non-positive or non-finite timeoutSec is rejected", () => {
 	for (const timeoutSec of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
 		assertRejects(
 			{
@@ -107,7 +111,7 @@ Deno.test("validator: non-positive or non-finite timeoutSec is rejected", () => 
 	}
 });
 
-Deno.test("validator: suspending state that can never wake is rejected", () => {
+test("validator: suspending state that can never wake is rejected", () => {
 	assertRejects(
 		{
 			s: { meta: { kind: "suspending" }, on: { SOMETHING: "_end" } },
@@ -117,7 +121,7 @@ Deno.test("validator: suspending state that can never wake is rejected", () => {
 	);
 });
 
-Deno.test("validator: a wildcard edge is a valid wake path", () => {
+test("validator: a wildcard edge is a valid wake path", () => {
 	validateDefinition(
 		def({
 			s: { meta: { kind: "suspending", matcher: "matchIt" }, on: { "*": "_end" } },
@@ -127,14 +131,14 @@ Deno.test("validator: a wildcard edge is a valid wake path", () => {
 	);
 });
 
-Deno.test("validator: terminal state with transitions is rejected", () => {
+test("validator: terminal state with transitions is rejected", () => {
 	assertRejects(
 		{ _end: { meta: { kind: "terminal" }, on: { AGAIN: "_end" } } },
 		`terminal state "_end" must have no transitions`,
 	);
 });
 
-Deno.test("validator: a misspelled meta.kind is caught at compile time too", () => {
+test("validator: a misspelled meta.kind is caught at compile time too", () => {
 	const states: States = {
 		e: {
 			// @ts-expect-error — "efectful" is not a NodeMeta kind
@@ -146,7 +150,7 @@ Deno.test("validator: a misspelled meta.kind is caught at compile time too", () 
 	assertRejects(states, `state "e" has unknown meta.kind "efectful"`);
 });
 
-Deno.test("validator: a state without meta is caught at compile time too", () => {
+test("validator: a state without meta is caught at compile time too", () => {
 	const states: States = {
 		// @ts-expect-error — `meta` is required on WorkflowStateConfig
 		e: { on: { OK: "_end" } },
@@ -155,7 +159,7 @@ Deno.test("validator: a state without meta is caught at compile time too", () =>
 	assertRejects(states, `state "e" is missing meta`);
 });
 
-Deno.test("validator: the shipped fixtures still validate", () => {
+test("validator: the shipped fixtures still validate", () => {
 	const { handlers, matchers } = makeHandlers();
 	new WorkflowRegistry({
 		definitions: [stockReplenishmentV1, stockReplenishmentCooldownV1],

@@ -12,7 +12,8 @@
  */
 import { Cron } from "@marianmeres/cron";
 import { Jobs } from "@marianmeres/steve";
-import { assertEquals } from "@std/assert";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 import {
 	createMigrate,
 	EXECUTION_STATE,
@@ -32,10 +33,7 @@ import {
 
 const PG = pgConfigured();
 
-Deno.test({
-	name: "weekly digest happy path: fetch → summarize → send → _end_ok",
-	ignore: !PG,
-	async fn() {
+test("weekly digest happy path: fetch → summarize → send → _end_ok", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -85,40 +83,36 @@ Deno.test({
 					: null;
 			});
 
-			assertEquals(finalRow.cursor, "_end_ok");
+			assert.deepStrictEqual(finalRow.cursor, "_end_ok");
 
 			// Each handler ran exactly once
-			assertEquals(capture.fetchCalls, 1);
-			assertEquals(capture.aiCalls, 1);
-			assertEquals(capture.sentEmails.length, 1);
+			assert.deepStrictEqual(capture.fetchCalls, 1);
+			assert.deepStrictEqual(capture.aiCalls, 1);
+			assert.deepStrictEqual(capture.sentEmails.length, 1);
 
 			// Demonstrates context propagation: the email body contains the AI
 			// summary, which in turn contains the fetched content. The chain
 			// only works because the fsm `action` hooks on FETCHED / DONE copy
 			// the handler payload into context.
-			assertEquals(
+			assert.deepStrictEqual(
 				capture.sentEmails[0].body,
 				"Summary of: Hello from xyz.com! Today's top story: ...",
 			);
 
 			// Final persisted context is also threaded
-			assertEquals(
+			assert.deepStrictEqual(
 				finalRow.context.content,
 				"Hello from xyz.com! Today's top story: ...",
 			);
-			assertEquals(finalRow.context.summary, capture.sentEmails[0].body);
+			assert.deepStrictEqual(finalRow.context.summary, capture.sentEmails[0].body);
 		} finally {
 			await cron.stop();
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "weekly digest without fsm actions: HandlerResult.context threads the data",
-	ignore: !PG,
-	async fn() {
+test("weekly digest without fsm actions: HandlerResult.context threads the data", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -152,30 +146,26 @@ Deno.test({
 			// Reaching _end_ok (rather than _end_unmerged) is the guard on the DONE
 			// edge confirming it saw `summary` — merged before the transition, not
 			// after it.
-			assertEquals(finalRow.cursor, "_end_ok");
+			assert.deepStrictEqual(finalRow.cursor, "_end_ok");
 
 			// Same final context as the action-threaded fixture.
-			assertEquals(
+			assert.deepStrictEqual(
 				finalRow.context.content,
 				"Hello from xyz.com! Today's top story: ...",
 			);
-			assertEquals(
+			assert.deepStrictEqual(
 				finalRow.context.summary,
 				"Summary of: Hello from xyz.com! Today's top story: ...",
 			);
-			assertEquals(capture.sentEmails.length, 1);
-			assertEquals(capture.sentEmails[0].body, finalRow.context.summary);
+			assert.deepStrictEqual(capture.sentEmails.length, 1);
+			assert.deepStrictEqual(capture.sentEmails[0].body, finalRow.context.summary);
 		} finally {
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "weekly digest AI failure: workflow stops at _end_ai_failed, no email sent",
-	ignore: !PG,
-	async fn() {
+test("weekly digest AI failure: workflow stops at _end_ai_failed, no email sent", { skip: !PG }, async () => {
 		const pool = createPg();
 		await resetSchema(pool);
 		await createMigrate(pool).up("latest");
@@ -213,12 +203,12 @@ Deno.test({
 			// the distinction "happy vs failure path" is encoded in WHICH terminal
 			// it landed on, not in execution_state. Use execution_state='failed'
 			// only for unrecoverable errors (handler exceptions, fsm rejections, etc.).
-			assertEquals(finalRow.cursor, "_end_ai_failed");
+			assert.deepStrictEqual(finalRow.cursor, "_end_ai_failed");
 
 			// Fetch ran, AI ran (and returned FAILED), email never ran
-			assertEquals(capture.fetchCalls, 1);
-			assertEquals(capture.aiCalls, 1);
-			assertEquals(capture.sentEmails.length, 0);
+			assert.deepStrictEqual(capture.fetchCalls, 1);
+			assert.deepStrictEqual(capture.aiCalls, 1);
+			assert.deepStrictEqual(capture.sentEmails.length, 0);
 
 			// History shows the path taken
 			const history = await getHistory(pool, inst.id);
@@ -243,13 +233,9 @@ Deno.test({
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
 
-Deno.test({
-	name: "weekly digest: cron actually fires the trigger (one tick = one instance)",
-	ignore: !PG,
-	async fn() {
+test("weekly digest: cron actually fires the trigger (one tick = one instance)", { skip: !PG }, async () => {
 		// This test demonstrates the cron firing for real. We use a `* * * * *`
 		// expression and `next_run_at` is computed by cron — to avoid waiting up
 		// to a minute, we register, then nudge the DB row to be due immediately.
@@ -307,12 +293,11 @@ Deno.test({
 				return r.rows[0] ?? null;
 			}, { timeoutMs: 5_000 });
 
-			assertEquals(finalRow.cursor, "_end_ok");
-			assertEquals(capture.sentEmails.length, 1);
+			assert.deepStrictEqual(finalRow.cursor, "_end_ok");
+			assert.deepStrictEqual(capture.sentEmails.length, 1);
 		} finally {
 			await cron.stop();
 			await jobs.stop();
 			await pool.end();
 		}
-	},
 });
