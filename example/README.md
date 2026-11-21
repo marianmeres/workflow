@@ -7,16 +7,17 @@ the graph with the cursor on it, the execution state beside the cursor, the coun
 `wake_at`, and every row the engine wrote about the instance since it was born.
 
 ```bash
+pnpm install                 # from the repo root
 createdb example_workflow    # or point EXAMPLE_PG_* at a database you already have
-deno task example            # → http://127.0.0.1:8000
+pnpm run example             # → http://127.0.0.1:8000
 ```
 
 The bundle is committed, so that is all you need. If you change `example/src/main.ts`:
 
 ```bash
-deno task example:build            # one-shot bundle → example/dist/bundle.js
-deno task example:dev              # the same, in watch mode (run the server in another shell)
-deno task example:theme mauveTeal  # regenerate theme.css from another bundled palette
+pnpm run example:build            # one-shot bundle → example/dist/bundle.js
+pnpm run example:dev              # the same, in watch mode (run the server in another shell)
+pnpm run example:theme mauveTeal  # regenerate theme.css from another bundled palette
 ```
 
 `EXAMPLE_PG_*` in `.env` points at the database (see [`.env.example`](../.env.example)).
@@ -146,12 +147,15 @@ saves.
 - [`@marianmeres/vanilla`](https://jsr.io/@marianmeres/vanilla) — markup in `<template>`s
   (`fromTemplate` / `refs`), one delegated listener tree (`delegate`).
 - [`@marianmeres/design-tokens`](https://jsr.io/@marianmeres/design-tokens) — `theme.css`
-  is generated (`deno task example:theme`) with the Bootstrap Reboot bridge that
+  is generated (`pnpm run example:theme`) with the Bootstrap Reboot bridge that
   `reboot.css` consumes. Light/dark follows `:root.dark`.
-- [`@marianmeres/deno-build`](https://jsr.io/@marianmeres/deno-build) — bundles
-  `src/main.ts` into `dist/bundle.js`; no node_modules, no build config.
+- [`@marianmeres/bundle`](https://www.npmjs.com/package/@marianmeres/bundle) — type-checks
+  `src/main.ts` against `src/tsconfig.json` (DOM, no Node) and bundles it into
+  `dist/bundle.js`.
+- [`@marianmeres/demino`](https://www.npmjs.com/package/@marianmeres/demino) — its Node
+  adapter (`serve`) runs `server.ts`'s `Request → Response` handler on `node:http`.
 
-`src/version.generated.ts` is generated too (gitignored) — `deno task example:build`
+`src/version.generated.ts` is generated too (gitignored) — `pnpm run example:build`
 writes it before bundling.
 
 ## The files

@@ -42,7 +42,7 @@ import type {
 	Matcher,
 	WorkflowContext,
 	WorkflowDefinition,
-} from "@marianmeres/workflow";
+} from "../src/mod.ts";
 
 export const DEFINITION_ID = "expense_approval";
 export const DEFINITION_VERSION = "1.0.0";

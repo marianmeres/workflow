@@ -13,11 +13,11 @@ Instances persist across process restarts, sleep for days waiting for a signal o
 ## Install
 
 ```sh
-deno add jsr:@marianmeres/workflow
+npm install @marianmeres/workflow
 ```
 
 ```sh
-npm install @marianmeres/workflow
+deno add jsr:@marianmeres/workflow
 ```
 
 Required peer: a PostgreSQL connection (`pg.Pool`).
@@ -304,8 +304,9 @@ run out, hand it a signal its matcher declines, break the effect that books it, 
 retry it — and watch the graph, the history and the inbox as each of those lands.
 
 ```sh
+pnpm install
 createdb example_workflow    # or point EXAMPLE_PG_* at a database you already have
-deno task example            # → http://127.0.0.1:8000
+pnpm run example             # → http://127.0.0.1:8000
 ```
 
 The highlighted node is the cursor; the badge on it is the execution state. The countdown
@@ -320,6 +321,30 @@ See [`example/`](./example) — the workflow itself (definition, handlers, match
 ## API
 
 See [API.md](API.md) for the full reference. See [AGENTS.md](AGENTS.md) for the agent-oriented guide.
+
+## Development
+
+Node LTS (`.node-version`), pnpm, Biome, `node:test`. The source is erasable-only
+TypeScript that Node runs directly; `dist/` is built only for publishing to npm. JSR is
+served the `.ts` source (`jsr.json`). The tests need a PostgreSQL database: copy
+`.env.example` to `.env` and set the `TEST_PG_*` credentials (without them every
+database test is skipped).
+
+| Command                             | Does                                                                   |
+| ----------------------------------- | ---------------------------------------------------------------------- |
+| `pnpm install`                      | installs the deps and the dev tooling                                  |
+| `pnpm test` / `pnpm run test:watch` | `node --test` over `tests/**/*.test.ts`, one file at a time            |
+| `pnpm run test:deno`                | the same suite on Deno, resolved as JSR consumers see it               |
+| `pnpm run typecheck`                | `tsc --noEmit` over `src`, `tests`, `scripts` and the example server |
+| `pnpm run lint` / `pnpm run format` | `biome check .` read-only / with `--write`                             |
+| `pnpm run ci`                       | typecheck + lint + test, what CI runs                                  |
+| `pnpm run build`                    | `tsc -p tsconfig.build.json` → `dist/`                                 |
+| `pnpm run example`                  | the interactive example (see above)                                    |
+| `pnpm run example:build`            | type-checks and bundles `example/src` → `example/dist/bundle.js`       |
+| `pnpm run example:dev`              | the same, rebuilding on change                                         |
+| `pnpm run example:theme [name]`     | regenerates `example/theme.css` from a design-tokens theme             |
+| `pnpm run jsr:check`                | `deno publish --dry-run` with the `package.json` version               |
+| `pnpm run rp` / `pnpm run rpm`      | patch / minor release, then publish to npm and JSR                     |
 
 ## License
 

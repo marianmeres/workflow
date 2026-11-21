@@ -36,11 +36,15 @@
  *   POST /api/instance/:id/retry
  *   POST /api/tick                { what: scheduler | correlator | both }
  *
- * Run with: `deno task example` (then open http://127.0.0.1:8000).
+ * Run with: `pnpm run example` (then open http://127.0.0.1:8000).
  */
 
+import { readFile } from "node:fs/promises";
+import { extname, join, normalize } from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { extname, fromFileUrl, join, normalize } from "@std/path";
+import { serve } from "@marianmeres/demino/node";
 import { Jobs } from "@marianmeres/steve";
 import { Cron } from "@marianmeres/cron";
 import {
@@ -53,7 +57,7 @@ import {
 	WorkflowInboxCorrelator,
 	type WorkflowInstanceRow,
 	WorkflowScheduler,
-} from "@marianmeres/workflow";
+} from "../src/mod.ts";
 import {
 	armBookingFailure,
 	DECISION_TIMEOUT_SEC,
@@ -66,10 +70,10 @@ import {
 
 /* ---- config ---------------------------------------------------------------- */
 
-const PORT = Number(Deno.env.get("PORT") ?? 8000);
+const PORT = Number(process.env.PORT ?? 8000);
 /** `127.0.0.1` by default; a deployment sets `EXAMPLE_HOST=0.0.0.0` deliberately. */
-const HOSTNAME = Deno.env.get("EXAMPLE_HOST") ?? "127.0.0.1";
-const STATIC_ROOT = fromFileUrl(new URL("./", import.meta.url));
+const HOSTNAME = process.env.EXAMPLE_HOST ?? "127.0.0.1";
+const STATIC_ROOT = fileURLToPath(new URL("./", import.meta.url));
 
 const TENANT_ID = "example";
 
@@ -102,11 +106,11 @@ const MIME: Record<string, string> = {
 /* ---- the runtime ----------------------------------------------------------- */
 
 const db = new pg.Pool({
-	host: Deno.env.get("EXAMPLE_PG_HOST") ?? "localhost",
-	database: Deno.env.get("EXAMPLE_PG_DATABASE") ?? "example_workflow",
-	user: Deno.env.get("EXAMPLE_PG_USER") || undefined,
-	password: Deno.env.get("EXAMPLE_PG_PASSWORD") || undefined,
-	port: Number(Deno.env.get("EXAMPLE_PG_PORT") ?? 5432),
+	host: process.env.EXAMPLE_PG_HOST ?? "localhost",
+	database: process.env.EXAMPLE_PG_DATABASE ?? "example_workflow",
+	user: process.env.EXAMPLE_PG_USER || undefined,
+	password: process.env.EXAMPLE_PG_PASSWORD || undefined,
+	port: Number(process.env.EXAMPLE_PG_PORT ?? 5432),
 	max: 10,
 });
 
@@ -584,7 +588,7 @@ async function serveStatic(url: URL): Promise<Response> {
 	const file = join(STATIC_ROOT, normalize(rel));
 	if (!file.startsWith(STATIC_ROOT)) return new Response("Nope", { status: 403 });
 	try {
-		const body = await Deno.readFile(file);
+		const body = await readFile(file);
 		return new Response(body, {
 			headers: {
 				"content-type": MIME[extname(file)] ?? "application/octet-stream",
@@ -614,23 +618,26 @@ const shutdown = async () => {
 	await cron.stop().catch(() => {});
 	await jobs.stop().catch(() => {});
 	await db.end().catch(() => {});
-	Deno.exit(0);
+	process.exit(0);
 };
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
-	Deno.addSignalListener(sig, () => void shutdown());
+	process.on(sig, () => void shutdown());
 }
 
 console.log(`workflow example → http://${HOSTNAME}:${PORT}`);
 
-Deno.serve({ port: PORT, hostname: HOSTNAME }, async (req) => {
-	const url = new URL(req.url);
-	try {
-		if (url.pathname.startsWith("/api/")) return await api(req, url);
-		return await serveStatic(url);
-	} catch (error) {
-		const status = error instanceof HttpError ? error.status : 500;
-		if (status === 500) console.error(error);
-		return json({ error: (error as Error).message ?? String(error) }, status);
-	}
-});
+await serve(
+	async (req) => {
+		const url = new URL(req.url);
+		try {
+			if (url.pathname.startsWith("/api/")) return await api(req, url);
+			return await serveStatic(url);
+		} catch (error) {
+			const status = error instanceof HttpError ? error.status : 500;
+			if (status === 500) console.error(error);
+			return json({ error: (error as Error).message ?? String(error) }, status);
+		}
+	},
+	{ port: PORT, hostname: HOSTNAME, webSockets: false },
+);

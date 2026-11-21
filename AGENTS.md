@@ -2,18 +2,27 @@
 
 ## Quick Reference
 
-- **Stack**: Deno/Node.js, PostgreSQL, TypeScript
-- **Test**: `deno task test` (requires `TEST_PG_*` env; see [tests/_pg.ts](./tests/_pg.ts))
-- **Check**: `deno task check` — `deno fmt --check && deno lint && deno check` over `src/`, `tests/` and the example's server-side files
-- **Build (npm)**: `deno task npm:build`
-- **Example app**: `deno task example` (needs `EXAMPLE_PG_*`); `deno task example:build` after touching `example/src/`, because `example/dist/bundle.js` is committed. See [example/README.md](./example/README.md).
+- **Stack**: TypeScript (erasable-only), Node LTS (`.node-version`), pnpm, `node:test`, Biome;
+  PostgreSQL (pg v8)
+- **Install**: `pnpm install` | **Test**: `pnpm test` (requires `TEST_PG_*` env, read from `.env`;
+  see [tests/_pg.ts](./tests/_pg.ts)) | **Check all**: `pnpm run ci` (typecheck + lint + test)
+- **Type gate**: `pnpm run typecheck` — `tsc --noEmit` over `src/`, `tests/`, `scripts/` and
+  the example's server-side files (`example/*.ts`)
+- **Deno suite**: `pnpm run test:deno` | **JSR dry run**: `pnpm run jsr:check`
+- **Build npm**: `pnpm run build` (`tsc` → `dist/`) | **Release + publish**: `pnpm run rp` / `rpm`
+  (human action)
+- **Registries**: npm gets `dist/` (manifest `package.json`, the version of record); JSR gets
+  the `.ts` source (manifest `jsr.json`, no version).
+- **Example app**: `pnpm run example` (needs `EXAMPLE_PG_*`); `pnpm run example:build` after
+  touching `example/src/`, because `example/dist/bundle.js` is committed. See
+  [example/README.md](./example/README.md).
 - **Entry point**: [src/mod.ts](./src/mod.ts)
 
 ## Package Overview
 
 - **Name**: `@marianmeres/workflow`
 - **Type**: Durable workflow / orchestration framework
-- **Runtime**: Deno and Node.js (via npm build)
+- **Runtime**: Node.js (npm, built `dist/`); Deno consumers via JSR (`.ts` source)
 - **DB**: PostgreSQL only (uses `pg` driver)
 - **License**: MIT
 
@@ -76,15 +85,19 @@ tests/
 ├── migrations.test.ts          # schema rename/fence up/down + legacy payload drain
 ├── stock_replenishment.test.ts # happy/timeout/fail paths + validator
 └── weekly_digest.test.ts       # recurring trigger via cron
-example/                    # the interactive app — consumer code, imports by package name
+example/                    # the interactive app — consumer code, imports the public entry only
 ├── workflow.ts             # userland: one definition + handlers + matcher
 ├── server.ts               # runtime wiring + HTTP API (raw SQL for the listing views)
 ├── src/main.ts             # the page (@marianmeres/vanilla); bundled to dist/bundle.js
+├── src/tsconfig.json       # the page's type config (DOM, no Node); used by example:build
 ├── index.html              # shell, styles, <template>s
-└── theme.css, reboot.css   # generated / vendored; excluded from fmt
+└── theme.css, reboot.css   # generated / vendored; excluded from Biome
 scripts/
-├── build-npm.ts
-└── gen-example-{version,theme}.ts  # generated example assets; run by the example tasks
+└── gen-example-{version,theme}.ts  # generated example assets; run by the example scripts
+package.json                # manifest of record: version, npm exports, deps, scripts
+jsr.json                    # JSR manifest: exports, jsr:/npm: import map, publish.include
+tsconfig.json               # type gate (src + tests + scripts + example/*.ts, noEmit)
+tsconfig.build.json         # src → dist (ESM + .d.ts) for npm
 ```
 
 ## Conceptual Model — Three Layers
@@ -269,11 +282,11 @@ Rule: one `Jobs` and one `Cron` per process, and every process that _starts_ the
 ## Before Making Changes
 
 - [ ] Check existing patterns in [src/](./src/) — small files, plain SQL, explicit transactions
-- [ ] Run `deno task test` (set `TEST_PG_*` env first; see `.env` example)
+- [ ] Run `pnpm run ci` (set `TEST_PG_*` in `.env` first; see `.env.example`)
 - [ ] If adding a new history event type, add it to `HISTORY_EVENT` in [src/types.ts](./src/types.ts) and emit it consistently
 - [ ] If changing schema, write a new migration in [src/migrations/](./src/migrations/) — never edit `1_0_0.ts` in place
-- [ ] Changed the public API? Check [example/](./example) still compiles (`deno task check`) and still tells the truth — it is the one consumer in the repo
-- [ ] Touched `example/src/`? Run `deno task example:build` — `example/dist/bundle.js` is committed
+- [ ] Changed the public API? Check [example/](./example) still compiles (`pnpm run typecheck`) and still tells the truth — it is the one consumer in the repo
+- [ ] Touched `example/src/`? Run `pnpm run example:build` — `example/dist/bundle.js` is committed
 
 ## Dependency Versions
 
@@ -304,9 +317,10 @@ Rule: one `Jobs` and one `Cron` per process, and every process that _starts_ the
 
 ## The Example App
 
-[example/](./example) is consumer code, not a test: it imports `@marianmeres/workflow` by
-package name (mapped to `./src/mod.ts` in `deno.json`) and wires the runtime exactly the
-way the README does. It is also the fastest way to see the two orthogonal states, the
+[example/](./example) is consumer code, not a test: it imports only the package's public
+entry (`../src/mod.ts`, what `@marianmeres/workflow` resolves to) and wires the runtime
+exactly the way the README does. Its HTTP server is `serve` from `@marianmeres/demino/node`
+(a devDependency) around a plain `Request → Response` handler. It is also the fastest way to see the two orthogonal states, the
 timer and the poke model behave, so keep it working.
 
 Three things in it deviate from production defaults, all commented where they are set:
@@ -322,14 +336,35 @@ such: **listing instances and inbox rows with raw SQL** (the package exposes `fi
 `getHistory(id)` — anything that lists is an admin surface, i.e. your query), and nothing
 else. If you add a listing helper to `src/`, the example is where it should be used first.
 
-Touching `example/src/` means re-running `deno task example:build`; the bundle is
+Touching `example/src/` means re-running `pnpm run example:build`; the bundle is
 committed so the app runs with no build step.
 
 ## Testing
 
-All tests run against a real PostgreSQL and skip gracefully when `TEST_PG_DATABASE` / `TEST_PG_USER` are unset — the driver is SQL-bound, so mocking it would test nothing. [stock_replenishment.test.ts](./tests/stock_replenishment.test.ts) covers happy/timeout/failure paths, [durability.test.ts](./tests/durability.test.ts) the fence and the recovery paths, [correlator.test.ts](./tests/correlator.test.ts) the signal semantics.
+All tests run against a real PostgreSQL and skip gracefully when `TEST_PG_DATABASE` / `TEST_PG_USER` are unset — the driver is SQL-bound, so mocking it would test nothing. `pnpm test` runs the files one at a time (`--test-concurrency=1`, as `deno test` did), because every file drops and recreates the same tables. [stock_replenishment.test.ts](./tests/stock_replenishment.test.ts) covers happy/timeout/failure paths, [durability.test.ts](./tests/durability.test.ts) the fence and the recovery paths, [correlator.test.ts](./tests/correlator.test.ts) the signal semantics.
 
 Per-tick helpers `WorkflowScheduler.tickOnce()` and `WorkflowInboxCorrelator.tickOnce()` are exposed for tests so they don't have to wait for cron expressions. Durability behavior is generally testable without a running `Jobs`: enqueue nothing, call `runAdvance` / `runEffect` directly with a hand-built payload, and assert on the row + history.
+
+## Tooling Conventions
+
+1. **Runtime policy** — Node at the keyboard, npm as the registry of record, JSR kept for
+   Deno consumers. No `Deno.*`, `Bun.*`, `jsr:` or `npm:` specifiers in `src/`, `tests/`,
+   `scripts/` or `example/`.
+2. **Erasable TypeScript** — no `enum`, `namespace`, constructor parameter properties;
+   `import type` for types; explicit `.ts` import extensions (rewritten to `.js` on emit).
+   Node strips types and never checks them: `pnpm run typecheck` is the only type gate.
+   `noUncheckedIndexedAccess` is off (Deno never had it, and the move off Deno changed no code).
+3. **Formatting** — tabs, 4 wide, 90 columns, double quotes (`biome.json`); manifests at 2
+   spaces. `pnpm run format` before committing. `docs/_archive/` (frozen) and the
+   generated/vendored `example/theme.css` / `reboot.css` are excluded.
+4. **JSR** — `deno publish` rewrites bare specifiers through `jsr.json`'s `imports`: the five
+   `@marianmeres/*` deps go to `jsr:` (the copies Deno consumers already use), `pg` and
+   `@types/pg` to `npm:`. Keep each range equal in `package.json` and `jsr.json`. The version
+   comes from `--set-version`. `test:deno` runs the suite against `jsr.json` with
+   `--no-check` (with `@types/node` in `node_modules`, Deno's checker loses the `crypto`
+   global the tests use); `jsr:check` keeps Deno's type check of `src/`.
+5. **Never run a script named `publish`** (npm lifecycle hook); publishing is `publish:all` /
+   `publish:jsr`, via `rp` / `rpm`.
 
 ## Glossary
 

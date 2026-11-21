@@ -1,7 +1,3 @@
-/// <reference no-default-lib="true" />
-/// <reference lib="dom" />
-/// <reference lib="dom.iterable" />
-/// <reference lib="esnext" />
 /**
  * Example app for `@marianmeres/workflow`.
  *
@@ -19,10 +15,10 @@
  * Built with `@marianmeres/vanilla`: explicit reactive state (`observable`), markup in
  * `<template>`s (`fromTemplate` / `refs`), one delegated listener tree (`delegate`).
  *
- * This is browser code: the triple-slash lib references above type it against the DOM
- * (the repo's `deno.json` targets the Deno runtime for the library itself).
+ * This is browser code: `example/src/tsconfig.json` types it against the DOM (the
+ * root tsconfig.json targets Node, where the library itself runs).
  *
- * Bundle with: `deno task example:build` (→ `example/dist/bundle.js`).
+ * Bundle with: `pnpm run example:build` (→ `example/dist/bundle.js`).
  */
 import { createView, delegate, fromTemplate, refs } from "@marianmeres/vanilla";
 import { VERSION } from "./version.generated.ts";
