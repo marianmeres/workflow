@@ -145,9 +145,9 @@ saves.
 
 ## How it is built
 
-- [`@marianmeres/vanilla`](https://jsr.io/@marianmeres/vanilla) — markup in `<template>`s
+- [`@marianmeres/vanilla`](https://github.com/marianmeres/vanilla) — markup in `<template>`s
   (`fromTemplate` / `refs`), one delegated listener tree (`delegate`).
-- [`@marianmeres/design-tokens`](https://jsr.io/@marianmeres/design-tokens) — `theme.css`
+- [`@marianmeres/design-tokens`](https://github.com/marianmeres/design-tokens) — `theme.css`
   is generated (`pnpm run example:theme`) with the Bootstrap Reboot bridge that
   `reboot.css` consumes. Light/dark follows `:root.dark`.
 - [`@marianmeres/bundle`](https://www.npmjs.com/package/@marianmeres/bundle) — type-checks

@@ -396,7 +396,7 @@ type WorkflowDefinition<TState extends string = string, TEvent extends string = 
 	};
 ```
 
-The `fsm` field is a [`@marianmeres/fsm`](https://jsr.io/@marianmeres/fsm) config. Each state config carries `meta: NodeMeta` — the FSM passes it through, the workflow driver dispatches on it.
+The `fsm` field is a [`@marianmeres/fsm`](https://github.com/marianmeres/fsm) config. Each state config carries `meta: NodeMeta` — the FSM passes it through, the workflow driver dispatches on it.
 
 ---
 
@@ -656,7 +656,7 @@ const HISTORY_EVENT = {
 
 - [README.md](./README.md) — overview, install, end-to-end example
 - [AGENTS.md](./AGENTS.md) — architectural deep-dive for coding agents
-- [`@marianmeres/fsm`](https://jsr.io/@marianmeres/fsm) — the underlying state-graph library
+- [`@marianmeres/fsm`](https://github.com/marianmeres/fsm) — the underlying state-graph library
 - [`@marianmeres/steve`](https://www.npmjs.com/package/@marianmeres/steve) — the underlying job queue
 - [`@marianmeres/cron`](https://www.npmjs.com/package/@marianmeres/cron) — the underlying cron scheduler
 - [`@marianmeres/sqlkit`](https://www.npmjs.com/package/@marianmeres/sqlkit) — the SQL driver layer: fragments, transactions, typed errors
